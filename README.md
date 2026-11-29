@@ -1,157 +1,573 @@
-# Molecule_Splicing_3D
+# molassembly · 分子 3D 逐层组合系统
 
-分子3D空间拼接工具 - 将两个分子在3D空间中按指定位点拼接，形成新的化学键。
+**Core-fragment layer-wise 3D molecular assembly** —— 从一个核心出发，左右两侧逐层接上片段，构建 `[frag-[frag-[frag-[core]_0-frag]_1-frag]_2-frag]_n` 形式的分子组合；配套 SQLite 数据库（CRUD + 去重）、结构合理性评估、并行组合引擎与片段级可追溯性。
 
-## 功能特点
+> 本项目由原型仓库 **Molecule_Splicing_3D**（`legacy/`，两分子 3D 向量对齐拼接）升级而来。
+> 原型分析见 [docs/01_repo_analysis.md](docs/01_repo_analysis.md)，改进方案见 [docs/02_improvement_plan.md](docs/02_improvement_plan.md)。
 
-- **向量对齐拼接**：将两个分子的键向量旋转至180°反向平行后拼接
-- **保留3D构象**：拼接过程中保持原有的3D坐标
-- **自动位点识别**：自动识别分子骨架上的潜在结合位点（碳原子和氮原子）
-- **Rodrigues旋转**：使用Rodrigues公式实现精确的3D空间旋转
-- **可调键长**：支持自定义目标键长（默认1.54 Å）
+---
 
-## 安装
+## 目录
 
-### 依赖
+- [项目背景](#项目背景)
+- [相对原型的 4 大改进](#相对原型的-4-大改进)
+- [组合语义](#组合语义)
+- [系统架构](#系统架构)
+- [目录结构](#目录结构)
+- [快速开始](#快速开始)
+- [Python API 快速示例](#python-api-快速示例)
+- [配置字段说明](#配置字段说明)
+- [设计约定](#设计约定)
+- [测试方法](#测试方法)
+- [项目状态与限制](#项目状态与限制)
+- [文档索引](#文档索引)
+- [License](#license)
 
-- Python >= 3.8
-- RDKit >= 2025.9.3
+---
 
-### 安装RDKit
+## 项目背景
 
-```bash
-# 使用uv（推荐）
-uv sync
+原始原型 `Molecule_Splicing_3D` 只能把**两个**分子按用户给定的 X–H 位点做**一次** 3D 向量对齐拼接：把分子 B 的 X–H 键旋转到与分子 A 的 X–H 键反向平行，刚性平移到位，删除两个位点 H 并建立一根新键，输出一个 `.mol` 文件。
 
-# 或使用pip
-pip install rdkit
+原型验证了「**用 X–H 键方向决定新键方向、拼接不破坏片段内部构象**」的几何方案，但它只是单步脚本：
+
+- 没有位点状态管理：不能逐层继续生长，核心位点被消耗后「失效」的语义不存在；
+- 没有分子身份与去重：不产 InChIKey、不查数据库，重复运行覆盖同一文件；
+- 没有结构评估：只做 `SanitizeMol`，不查位阻、平面性、可合成性；
+- 没有并行与批量：一次一个分子对、串行、重复读文件；
+- 没有片段级溯源：合并/删原子后无法回答「产物中每个原子来自哪个片段」；
+- 且存在一个**破坏手性的数学错误**（反向向量特殊分支返回 `-I` 镜像矩阵，见 [docs/01_repo_analysis.md P01](docs/01_repo_analysis.md#p01高反向特殊分支返回--i产物被镜像手性与立体化学错误)）。
+
+`molassembly` 将原型的单步拼接降级为引擎内部的一个几何原语（并修复上述错误），在其上重建数据层、评估层、调度层与溯源层。
+
+---
+
+## 相对原型的 4 大改进
+
+| # | 改进 | 原型的问题 | 新系统实现 | 模块 / 文档 |
+|---|---|---|---|---|
+| 1 | **轻量数据库 + 增删改查 + 去重** | 单文件输出、无分子身份、重复覆盖 | SQLite（WAL）`runs/fragments/products` 三表；完整 CRUD、过滤/分页/lineage/统计；最终产物以完整 InChIKey 全局唯一去重（部分唯一索引），中间态保留用于回放 | `molassembly/db.py`；[02 §2](docs/02_improvement_plan.md#2-需求-1轻量数据库与去重sqlite) |
+| 2 | **结构合理性 / 可合成性判断** | 只有 `SanitizeMol` | 硬性失败（sanitize/不连通/价态/禁用元素/自由基/电荷/severe clash）→ `reject`；validity/steric/planarity/synth 四维指标与评分 → `pass/warn`；位阻用 vdW 接触比、平面性用芳环平面拟合/连接二面角、可合成性用 SA Score + PAINS/Brenk + 小环/未定义手性；可选 MMFF 局部松弛 | `molassembly/assess.py`；[02 §3](docs/02_improvement_plan.md#3-需求-2结构合理性--可合成性--位阻--平面性评估) |
+| 3 | **高效并行组合** | 单线程、一次一对、无枚举 | core 种子（1 或 2 个片段）→ **Phase L / Phase R** 双侧逐层扩张；按 parent 分块、`ProcessPoolExecutor` 并行 splice/assess；运行内 `(InChIKey, 开放位点签名)` 内存去重 + DB 去重；`--max-products`/`--max-states` 剪枝 | `molassembly/assembly.py`、`chem.py`、`fragments.py`；[02 §4](docs/02_improvement_plan.md#4-需求-3高效并行组合架构) |
+| 4 | **每个片段可追溯** | 合并/删 H 后索引不可恢复 | 原子级 `AtomSource`（产物原子 → 片段/片段内原子）+ RLE 压缩；装配树 `parent_id/kind/layer/depth_l/depth_r/fragment_id/junction`；`replay_product` 从核心重放全部拼接并校验 InChIKey；SDF/CSV/JSONL 导出与按片段着色可视化 | `molassembly/provenance.py`、`models.py`；[02 §5](docs/02_improvement_plan.md#5-需求-4片段级可追溯模型) |
+
+此外，单步拼接原语本身也做了增强：
+
+- 反向平行时使用**真旋转**（`det=+1`），不再产生镜像/手性翻转；
+- 位点识别可配置（C/N/O/S、重原子度、芳香性、端基 CH3、价态可行性、对称序去重、每片段上限）；
+- 拼接后绕新键轴做**二面角采样**择优（`--torsion-samples`，默认 24），显著降低刚性拼接的初始位阻；
+- 返回完整的**原子映射**（`merged_to_final`、被删 H 索引），供溯源使用。
+
+---
+
+## 组合语义
+
+```
+产物(n) = [ frag-[ frag-[ frag-[ core ]_0 - frag ]_1 - frag ]_2 - frag ]_n
 ```
 
-## 使用方法
-
-### 1. 向量对齐拼接 (main.py)
-
-自动识别分子结合位点并进行向量对齐拼接：
-
-```bash
-uv run python main.py
+```
+                  ┌──── L 臂：n 个片段 ────┐        ┌──── R 臂：n 个片段 ────┐
+   frag_n ─…─ frag_2 ─ frag_1 ─ [ core（1 或 2 个片段） ]_0 ─ frag'_1 ─ frag'_2 ─…─ frag'_n
+       ↑最外层                  ↑核心层 layer=0                 ↑最外层
 ```
 
-参数说明：
-- `pairA`, `pairB`: X-H键原子索引对，0-based格式
-- `target_bond_length`: 目标键长，默认1.54 Å
-- 输出格式：`.mol`
+- **核心（core）**：由 1 个或 2 个片段组成；2 个片段时按 `core.joins` 指定的位点对先拼成核心，再选出 **2 个开放位点** L/R 作为左右臂起点。
+- **层数 `layers = n`**：**每个臂**再延伸 n 个片段；总片段数 = 核心单元数 + 2n。**`n = 0` 时核心本身即最终产物**（以 identity 产物节点入库，参与去重/评估/追溯）。
+- **位点失效**：任何 X–H 位点一旦参与成键（H 被删除）即失效、不可复用；核心的两个开放位点被第一层片段消耗后，核心不再提供开放位点。
+- **片段位点约束**：内层片段至少 `min_inner_sites=2` 个位点（1 个接入、≥1 个留给下一层）；**最外层允许只有 1 个位点的端基片段**（`allow_terminal_monotopic=True`）。
+- **节点类型 `kind`**：`core`（层 0）/ `arm`（中间态，`layer=max(depth_l,depth_r)`）/ `product`（最终产物，`layer=n`、`depth_l=depth_r=n`）。
+- **去重**：**只有最终产物 `kind='product'`** 做全局 InChIKey 唯一去重（与「已组合数据库」比对）；`core`/`arm` 中间态允许跨 run 重复，用于可追溯与回放；同一次运行内部对任意节点先做内存去重，**中间态去重键 = `(InChIKey, 开放位点签名)`**（保留同一中间态从不同剩余位点延伸的分支；最终产物 seal 后等价纯 InChIKey）。
+- **`side`**：链两端标签 `"L"/"R"`，只用于追溯展示，不参与化学判断。
 
-### 2. 查找潜在结合位点 (getBackboneMergedPoint.py)
+---
 
-查找分子骨架上适合作为连接位点的原子（与H相连的非H原子）：
+## 系统架构
+
+```
+                     ┌───────────────────────────────────────────────┐
+                     │ CLI（python3 -m molassembly.cli <subcommand>） │
+                     │ init-db / fragments / assembly / products /    │
+                     │ trace / export / stats / runs / assess /       │
+                     │ dedupe / demo                                  │
+                     └───────────────────────┬───────────────────────┘
+                                             ▼
+   ┌──────────────────────┐      ┌──────────────────────────────────────────┐
+   │ 片段库 FragmentLibrary│      │ 组合引擎 assembly                         │
+   │ · 3D molblock + 位点  │─────▶│ · Core 种子（1–2 片段）                   │
+   │ · SMILES/目录/JSON    │      │ · Phase L：左臂逐层扩张                   │
+   └──────────────────────┘      │ · Phase R：右臂逐层扩张                   │
+                                  │ · 进程池并行 splice / assess              │
+   ┌──────────────────────┐      │ · 内存去重 + DB 去重 + 剪枝                │
+   │ chem：单步拼接原语    │◀────▶│                                          │
+   │ · proper rotation     │      └───────┬──────────────────────────────────┘
+   │ · 二面角采样 / 原子映射│              │
+   └──────────────────────┘              ▼
+   ┌──────────────────────┐      ┌──────────────────────────────────────────┐
+   │ assess：结构评估      │      │ SQLite（WAL）                             │
+   │ · 硬失败 → reject     │      │ · runs / fragments / products             │
+   │ · validity/steric/    │      │ · product：InChIKey 部分唯一索引（去重）   │
+   │   planarity/synth     │      │ · core/arm：装配树 + 回放                 │
+   │ · 可选 MMFF 局部松弛  │      │ · atom_sources_json / assessment_json     │
+   └──────────────────────┘      └───────────────────────┬──────────────────┘
+                                                         ▼
+                                  ┌──────────────────────────────────────────┐
+                                  │ provenance：追溯 / 回放 / 导出            │
+                                  │ replay_product · verify_provenance        │
+                                  │ export_sdf / export_csv / export_jsonl    │
+                                  └──────────────────────────────────────────┘
+```
+
+---
+
+## 目录结构
+
+```
+molecule_assemble/
+├── README.md                     # 本文件
+├── pyproject.toml                # 项目配置（console script: molassembly）
+├── LICENSE                       # MIT
+├── docs/
+│   ├── INTERFACES.md             # 模块接口契约（权威）
+│   ├── 01_repo_analysis.md       # 原始仓库分析 + 代码级问题清单
+│   ├── 02_improvement_plan.md    # 改进方案（DB/评估/并行/溯源）
+│   ├── 03_usage.md               # 详细使用指南
+│   ├── 04_benchmark.md           # 性能基准（方法学 + 实测）
+│   └── （04_benchmark_data.md / .json 由 scripts/benchmark.py 生成）
+├── molassembly/
+│   ├── __init__.py               # 包入口/版本
+│   ├── models.py                 # 数据模型 + 序列化（AtomSource RLE 等）
+│   ├── config.py                 # 全部配置 dataclass + JSON 加载
+│   ├── chem.py                   # 单步 3D 拼接原语、位点识别、旋转/原子映射
+│   ├── fragments.py              # 片段库 FragmentLibrary
+│   ├── assess.py                 # 结构评估
+│   ├── db.py                     # SQLite 数据库层
+│   ├── assembly.py               # core 逐层扩张 / Phase L·R / 并行
+│   ├── provenance.py             # 原子来源 / 装配树 / 回放 / 导出
+│   ├── examples.py               # 示例片段库与示例配置生成
+│   └── cli.py                    # 命令行入口
+├── tests/
+│   ├── conftest.py               # 共享 fixture（SMILES → 3D 显式 H 分子）
+│   ├── test_chem.py
+│   ├── test_fragments.py
+│   ├── test_db.py
+│   ├── test_assess.py
+│   ├── test_assembly.py
+│   ├── test_provenance.py
+│   ├── test_config.py
+│   └── test_cli.py
+├── examples/                     # 示例片段库（由 demo / scripts/make_examples.py 生成）
+│   ├── fragments/                # 10 个示例片段 .mol（苯/吡啶/噻吩/呋喃…）
+│   ├── fragments.json            # 片段库 JSON（3D molblock + 位点元数据）
+│   ├── assembly.json             # 单片段核心示例配置（layers=2）
+│   └── assembly_two_unit_core.json  # 两片段核心示例配置（layers=1）
+├── scripts/
+│   ├── make_examples.py          # 生成 examples/ 示例片段与配置
+│   └── benchmark.py              # 性能基准（微基准/并行扩展性/确定性；输出 docs/04_benchmark_data.md）
+└── legacy/                       # 原始原型存档：只读参考，不参与构建/测试
+    ├── main.py
+    ├── getBackboneMergedPoint.py
+    ├── mol.mol / chain.mol / A_B_merged_180.mol
+    └── uv.lock
+```
+
+> `tests/` 中部分测试文件随对应模块交付；`examples/` 可随时用 `python3 scripts/make_examples.py` 重建。以仓库实际文件为准。
+
+---
+
+## 快速开始
+
+### 0. 环境要求
+
+| 项 | 要求 |
+|---|---|
+| Python | **3.11+**（`pyproject.toml` `requires-python = ">=3.11"`） |
+| 运行依赖 | `rdkit>=2025.9.3`、`numpy>=1.26`（**仅标准库 + rdkit + numpy**，无其他运行时依赖） |
+| 开发/测试 | `pytest>=8` |
+| 网络 | 不需要；测试离线运行 |
+
+```bash
+python3 -c "import rdkit, numpy; print('rdkit', rdkit.__version__)"
+```
+
+### 1. 安装
+
+```bash
+cd molecule_assemble
+
+# 方式 A：直接从源码目录运行（推荐，无需安装）
+python3 -m molassembly.cli --help
+
+# 方式 B：以可编辑模式安装（获得 `molassembly` 命令入口；--no-deps 避免联网解析依赖）
+python3 -m pip install -e . --no-deps
+molassembly --help
+
+# 方式 C：构建 wheel（离线分发/离线安装，已验证可构建）
+python3 -m pip wheel --no-deps .
+python3 -m pip install ./molassembly-0.2.0-py3-none-any.whl --no-deps
+molassembly --version
+```
+
+### 2. 一键演示（推荐先跑）
+
+```bash
+python3 -m molassembly.cli demo --workdir demo_output --force
+```
+
+该命令端到端执行：生成示例片段库 → 建库 → 逐层组合 → 评估/去重 → 查询/追溯/回放校验 → 导出。产物在 `demo_output/`：
+
+```
+demo_output/
+├── fragments/            # 10 个示例片段 .mol
+├── fragments.json        # 片段库
+├── assembly.json         # 示例组合配置
+├── assembly_two_unit_core.json
+├── molassembly.db        # SQLite 数据库（runs/fragments/products）
+├── products.sdf          # 产物 SDF（含 provenance 属性）
+├── products.csv          # 产物摘要表
+├── products.jsonl        # 逐行完整记录
+└── top_product.svg       # Top 产物按片段着色的 2D 结构图
+```
+
+默认 `layers=2`、`workers=auto`（`0 → min(8, CPU)`）；可选参数：`--layers N`（每臂层数）、`--workers N`（进程数）、`--max-products N`、`--relax`（评估时做局部 MMFF 松弛）、`--quiet`（不打印进度）。完整帮助：`python3 -m molassembly.cli demo --help`。
+
+**最终代码实测**（16 核 / RDKit 2025.09.6 / Python 3.13.5，`--layers 2 --workers 4`，4 个示例片段）：**4568** 次拼接作业、**2078** 个最终产物、**570** 个 arm 节点（core 1，DB 总节点 2649）；组合约 **7.8–7.9 s**，含查询/追溯/导出的一键 demo 约 **10.5 s**。**正式基准与扩展性数据见 [docs/04_benchmark.md](docs/04_benchmark.md)（数据文件 [docs/04_benchmark_data.md](docs/04_benchmark_data.md)）**。
+
+### 3. 分步使用
+
+以下以 `out/molassembly.db` 为数据库路径：
+
+```bash
+mkdir -p out
+```
+
+#### 3.1 生成 / 构建示例片段（可选）
+
+```bash
+# 生成 examples/ 下的示例片段库与配置（10 个片段、SMILES 可复现）
+python3 scripts/make_examples.py
+
+# 也可以直接往库里构建单个片段（SMILES → 3D + 显式 H + 自动位点识别）
+python3 -m molassembly.cli fragments build --db out/molassembly.db --name 吡啶 --smiles c1ccncc1
+```
+
+#### 3.2 建库
+
+```bash
+python3 -m molassembly.cli init-db --db out/molassembly.db
+```
+
+#### 3.3 导入 / 查看片段
+
+```bash
+# 从 fragments.json 导入（保留片段 id，推荐）
+python3 -m molassembly.cli fragments import --db out/molassembly.db --json examples/fragments.json
+
+# 查询
+python3 -m molassembly.cli fragments list --db out/molassembly.db
+python3 -m molassembly.cli fragments show --db out/molassembly.db --id frag-5904d865
+```
+
+> `--json` 导入保留片段原有的 `fragment_id`；`--dir` 目录导入会按「文件名 + 结构哈希」重新生成 id，因此与 JSON 导入的 id 可能不同（以 `fragments list` 结果为准）。后续配置/命令中的片段 id 请使用实际列表中的值。
+
+#### 3.4 配置 core 与 layers
+
+单片段核心（`examples/assembly.json`，默认 `layers=2`、4 个示例片段参与组合）：
+
+```json
+{
+  "core": { "core_id": "demo-core", "units": ["frag-5904d865"] },
+  "layers": 2,
+  "fragment_ids": ["frag-5904d865", "frag-4eeeb91f", "frag-6fc03e72", "frag-3b858c28"],
+  "n_workers": 0,
+  "chunk_size": 32,
+  "assess": { "relax": false }
+}
+```
+
+两片段核心（`examples/assembly_two_unit_core.json`，核心由片段 A、B 先拼成，`layers=1`）：
+
+```json
+{
+  "core": {
+    "core_id": "two-unit-core",
+    "units": ["frag-4eeeb91f", "frag-6fc03e72"],
+    "joins": [[0, 0]]
+  },
+  "layers": 1,
+  "fragment_ids": ["frag-5904d865", "frag-4eeeb91f", "frag-6fc03e72", "frag-3b858c28"],
+  "n_workers": 0
+}
+```
+
+关键字段：
+
+| 字段 | 含义 |
+|---|---|
+| `core.units` | 核心片段 id 列表：**1 个或 2 个** |
+| `core.joins` | 2 个片段时，`[(A 的位点序号, B 的位点序号)]` |
+| `core.open_sites` | 核心拼好后左右臂的位点序号 `[L, R]`；缺省 = 自动选（对称类代表 + 最远位点） |
+| `layers` | **每个臂**延伸的片段层数 n（总片段数 = 核心单元数 + 2n；n=0 时核心即产物） |
+| `fragment_ids` | 参与组合的片段；缺省 = 库中全部 |
+| `min_inner_sites` | 内层片段最少位点数（默认 2） |
+| `growth_site_strategy` | 生长位点选择：`farthest`（默认；**拓扑距离最远** + 对称序/原子索引确定性打破并列，与构象细节无关）/`first`/`all` |
+| `n_workers` / `chunk_size` | 进程数（0=自动）/ 每个并行 chunk 的作业数 |
+| `max_products` / `max_states_per_layer` | 规模上限（剪枝） |
+| `dedupe_against_db` | 最终产物与 DB 已有分子去重（默认 `true`） |
+| `assess_intermediates` | 默认只评估最终产物；`true` 时 arm 节点也并行评估并入库（status=pass/warn/reject），`stats.assessed` 计入中间态 |
+| `store_intermediates` | **`layers>0` 时必须为 `true`**（线性链父节点/回放依赖中间态入库；`false` 会抛 ValueError 拒绝运行；`layers=0` 无中间态可存） |
+| `assess.relax` / `assess.pass_score` 等 | 评估与评分参数（见 [02 §6](docs/02_improvement_plan.md#6-配置参考molassemblyconfigpy已实现)） |
+
+#### 3.5 运行组合
+
+```bash
+# 方式 1：配置文件（推荐）
+python3 -m molassembly.cli assembly run --db out/molassembly.db --config examples/assembly.json
+
+# 方式 2：命令行直接指定核心/层数/片段库（这里限定 4 个示例片段，避免组合爆炸）
+python3 -m molassembly.cli assembly run --db out/molassembly.db \
+    --fragments examples/fragments.json \
+    --core-units frag-5904d865 \
+    --fragment-ids frag-5904d865,frag-4eeeb91f,frag-6fc03e72,frag-3b858c28 \
+    --layers 2 \
+    --workers 8
+
+# 方式 3：两片段核心（核心先拼，再各臂延伸 1 层）
+python3 -m molassembly.cli assembly run --db out/molassembly.db \
+    --fragments examples/fragments.json \
+    --core-units frag-4eeeb91f,frag-6fc03e72 --core-joins "0,0" \
+    --layers 1
+```
+
+常用 `assembly run` 参数：
+
+| 参数 | 说明 |
+|---|---|
+| `--config PATH` | 加载 JSON 配置；命令行显式给出的 `--layers/--workers/--fragment-ids/...` 会覆盖配置中的对应字段（其余字段保持配置值） |
+| `--fragments PATH` / `--fragments-dir DIR` | 片段库来源（JSON / .mol 目录）；不传则从 DB 读取 |
+| `--core-units id[,id]` | 核心片段（1 或 2 个） |
+| `--core-joins "i,j"` | 两片段核心的拼接位点序号 |
+| `--layers N` | 每臂延伸层数 |
+| `--fragment-ids a,b,c` | 参与组合的片段白名单 |
+| `--workers N` | 进程数（0=自动） |
+| `--max-products N` / `--max-states N` | 最终产物上限 / 每层中间态上限 |
+| `--growth-strategy {farthest,first,all}` | 延伸位点策略（`farthest` = 拓扑距离最远 + 确定性 tie-break） |
+| `--torsion-samples N` | 绕新键轴二面角采样数（0/1 关闭） |
+| `--relax` | 评估时做局部 MMFF 松弛 |
+| `--quiet` | 不打印进度 |
+
+#### 3.6 查询产物与运行记录
+
+```bash
+# 查询最终产物（默认 --kind product、--limit 20）：按层/状态/分数/分子式/InChIKey 过滤，排序分页
+python3 -m molassembly.cli products list --db out/molassembly.db --layer 2 --min-score 0.7
+python3 -m molassembly.cli products list --db out/molassembly.db --kind product --order-by score_total --descending --limit 20
+python3 -m molassembly.cli products list --db out/molassembly.db --json
+
+# 查看单个节点详情（含评估、位点、装配信息）
+python3 -m molassembly.cli products show --db out/molassembly.db --id 1
+
+# 更新状态 / 级联删除子树
+python3 -m molassembly.cli products update --db out/molassembly.db --id 1 --status warn
+python3 -m molassembly.cli products delete --db out/molassembly.db --id 1
+
+# 统计与运行记录
+python3 -m molassembly.cli stats --db out/molassembly.db
+python3 -m molassembly.cli runs list --db out/molassembly.db
+python3 -m molassembly.cli runs show --db out/molassembly.db --run-id <run_id>
+```
+
+#### 3.7 追溯与回放校验
+
+```bash
+# 装配链（核心 → 各层片段 → 产物）
+python3 -m molassembly.cli trace --db out/molassembly.db --id 1
+
+# 追溯某个原子的来源片段
+python3 -m molassembly.cli trace --db out/molassembly.db --id 1 --atom 5
+
+# 打印后代装配树
+python3 -m molassembly.cli trace --db out/molassembly.db --id 1 --tree
+
+# 回放重建 + 原子来源强校验，并同时导出该分子到 SDF
+python3 -m molassembly.cli trace --db out/molassembly.db --id 1 --verify --sdf out/mol.sdf
+```
+
+> 导出的 SDF 带按片段编号的 atom map 与 `atom_sources_rle` provenance 属性，可被 RDKit 读回；`molassembly dedupe --mol out/mol.sdf` 可正确识别其身份。`--verify` 会从 core 出发按库内记录的位点重放全部拼接，逐节点比对 InChIKey/原子数/原子来源。**校验失败通常意味着装配链或原子映射损坏，而不是「回放工具坏了」**。前提是片段库中对应片段的结构未变（片段以 `fragment_id` 标识，被引用后应视为不可变）。
+
+#### 3.8 导出
+
+```bash
+# SDF：结构 + provenance 属性 + 按片段着色的 atom map
+# 注意：export 默认只导最终产物（--kind product）；--kind all 可包含 core/arm 中间态
+python3 -m molassembly.cli export --db out/molassembly.db --format sdf --out out/products.sdf
+
+# CSV：产物摘要表
+python3 -m molassembly.cli export --db out/molassembly.db --format csv --out out/products.csv
+
+# JSONL：逐行完整记录（--include-molblock 可包含坐标）
+python3 -m molassembly.cli export --db out/molassembly.db --format jsonl --out out/products.jsonl --include-molblock
+
+# 只导出某一层/高于某分数的产物
+python3 -m molassembly.cli export --db out/molassembly.db --format sdf --out out/top.sdf \
+    --kind product --layer 2 --min-score 0.7
+```
+
+#### 3.9 单分子评估与去重检查
+
+```bash
+# 直接评估一个 SMILES（不写库）：结构合理性/位阻/平面性/可合成性 + 评分
+python3 -m molassembly.cli assess --smiles "c1ccc(-c2ccncc2)cc1"
+python3 -m molassembly.cli assess --smiles "c1ccc(-c2ccncc2)cc1" --relax --json
+
+# 检查某个分子是否已在装配产物库中（InChIKey 去重查询；查 products 表，不含 fragments 片段库）
+# 退出码：找到返回 0，未找到返回 1（便于脚本判断）
+python3 -m molassembly.cli dedupe --db out/molassembly.db --smiles "c1ccc(-c2ccncc2)cc1"
+```
+
+> 所有子命令的完整参数以 `python3 -m molassembly.cli <subcommand> --help` 为准。
+
+---
+
+## Python API 快速示例
+
+除 CLI 外，所有能力都可以作为库调用（相同配置、相同结果）：
 
 ```python
-from getBackboneMergedPoint import find_potential_merging_sites, get_symm_sites
+from molassembly import examples
+from molassembly.config import load_assembly_config
+from molassembly.db import Database
+from molassembly.fragments import FragmentLibrary
+from molassembly.assembly import run_assembly
+from molassembly.provenance import replay_product, verify_provenance, format_lineage, export_sdf
 
-# 加载分子
-mol = Chem.MolFromMolFile("mol.mol", removeHs=False, sanitize=False)
+# 1) 生成示例片段库 + 配置（等价于 scripts/make_examples.py / demo）
+paths = examples.write_examples("demo_output")
+lib = FragmentLibrary.from_json(paths["fragments_json"])
+cfg = load_assembly_config(paths["assembly_json"])
 
-# 查找潜在结合位点
-sites = find_potential_merging_sites(mol)
-# 返回: {"c_sites": [(idx, [h_idx1, h_idx2]), ...], "n_sites": [...]}
+# 2) 建库 + 运行组合（run_assembly 会把片段与 core/arm 节点写入 DB）
+with Database("demo_output/molassembly.db") as db:
+    result = run_assembly(db, lib, cfg)
+    print("run:", result.run_id, "| 最终产物:", len(result.final_product_ids))
 
-# 按对称性分组
-symm = get_symm_sites(mol)
-# 返回: {"c_symm_dict": [[idx1, idx2], ...], "n_symm_dict": [...]}
+    # 3) 查询（按分数排序）
+    top = db.list_products(kind="product", limit=5, order_by="score_total", descending=True)
+    for p in top:
+        print(p.product_id, p.layer, p.inchi_key, p.formula, f"{p.total_score:.3f}", p.status)
+
+    # 4) 追溯 + 回放校验
+    if top:
+        pid = top[0].product_id
+        print(format_lineage(db, pid, lib))          # 装配链文本
+        print(verify_provenance(db, lib, pid)["ok"]) # 逐原子来源校验
+        rep = replay_product(db, lib, pid)           # 从 core 重放
+        print("replay:", rep.ok, rep.final_inchi_key)
+
+    # 5) 导出
+    export_sdf(db, "demo_output/products.sdf")
 ```
 
-输出示例：
-```
-mol.mol - 按对称性分组的潜在结合位点:
-  碳原子 (sp3, degree=3, ≥1H):
-    组1: [0]
-    组2: [1]
-  氮原子 (degree=3, 1H):
-    组1: [28]
-    组2: [29]
-```
+---
 
-### 3. 简单拼接 (merge_molecules.py)
+## 配置字段说明
 
-在指定位点拼接两个分子：
+配置为纯 dataclass（`molassembly/config.py`），可由 JSON 加载（`load_assembly_config`），未知字段忽略，所有生效配置会写入 `runs.config_json` 以便复现。完整字段表见 [02 §6](docs/02_improvement_plan.md#6-配置参考molassemblyconfigpy已实现)。
+
+| 配置组 | 关键字段（默认） | 说明 |
+|---|---|---|
+| `core` | `units`（1–2 片段）、`joins`、`open_sites` | 核心定义；`open_sites` 缺省自动选左右位点 |
+| 组合 | `layers=2`、`fragment_ids=None`、`min_inner_sites=2`、`allow_terminal_monotopic=True`、`growth_site_strategy="farthest"`、`max_products=None`、`max_states_per_layer=None`、`dedupe_against_db=True`、`assess_intermediates=False`、`store_rejected=False`、`store_intermediates=True`（`layers>0` 时必须）、`n_workers=0`、`chunk_size=64`、`run_id=""` | 组合语义/规模/并行/存储 |
+| `splice` | `target_bond_length=1.54`、`bond_type=1`、`sanitize=True`、`torsion_samples=24` | 单步拼接几何；`torsion_samples` 为绕新键轴二面角采样数（0/1 关闭）；删两个位点 H 与 proper rotation 为内部固定行为 |
+| `site`（`SiteConfig`） | `elements=("C","N","O","S")`、`min_heavy_degree=1`、`include_aromatic=True`、`include_methyl=True`、`max_sites_per_fragment=64`、`bond_order_for_site=1` | **仅构建 `FragmentLibrary`/片段入库时使用；不在 assembly JSON 中**（旧 JSON `site` 段静默忽略）；片段 3D 生成 seed 属 `FragmentLibrary(seed=...)` |
+| `assess` | 位阻 `vdw_scale_clash=0.82`/`vdw_scale_severe=0.70`/`max_severe_clashes=0`；平面性 `aromatic_ring_rmsd_max=0.12`/`junction_dihedral_max=75`；可合成性 `max_sascore=6.5`/`reject_sascore=8.5`；评分 `weights`/`pass_score=0.62`；松弛 `relax=False`/`relax_max_iters=300`/`relax_radius=6.0` | 结构评估阈值与评分 |
+
+> `site`/`seed`/`allow_multisite_atom`/`remove_h`/`rigid_align` 已不是 assembly JSON 字段（旧 JSON 中的这些键会被静默忽略）；`store_intermediates` 在 `layers>0` 时必须为 `true`；`growth_site_strategy="farthest"` = 拓扑距离最远 + 对称序/原子索引确定性 tie-break（与构象细节无关）。
+
+---
+
+## 设计约定
+
+| 约定 | 内容 |
+|---|---|
+| 索引 | 所有原子索引都是**所属分子内 0-based**；跨接口不混用 1-based |
+| molblock | V2000、**含显式 H 与 3D 坐标**；片段/产物都以 molblock 作为可持久化结构载体 |
+| 分子身份 | 完整 27 字符 **InChIKey**；SMILES 使用 isomeric `Chem.MolToSmiles` |
+| 去重 | **仅最终产物 `kind='product'`** 全局 InChIKey 唯一（SQLite 部分唯一索引）；`core/arm` 允许跨 run 重复，供回放/审计；运行内中间态去重键为 `(InChIKey, 开放位点签名)` |
+| 确定性 | 同配置 + 同片段库 → 同产物集合与顺序；片段 3D 生成使用 `FragmentLibrary(seed=0xF00D)`（不属于 `AssemblyConfig`）；拼接无随机性；延伸位点选择基于**拓扑距离 + 对称序/原子索引确定性 tie-break**（不依赖 3D 构象，同一片段库经 JSON 往返/多 workers 结果一致） |
+| 依赖 | 仅标准库 + `rdkit` + `numpy`；库模块不 `print`（CLI 除外），日志用 `logging` |
+| 数据格式 | 入库/接口返回值必须 JSON 可序列化（numpy 标量显式转 float/int） |
+| 禁止项 | 不访问网络、不读取项目外路径、不修改 `legacy/` |
+
+---
+
+## 测试方法
 
 ```bash
-# 查看分子原子信息
-uv run python merge_molecules.py --info mol.mol
+cd molecule_assemble
 
-# 合并分子
-uv run python merge_molecules.py mol.mol chain.mol 0 0 output.mol [bond_type]
+# 全量测试（离线，pytest；pyproject 已配置 testpaths=["tests"]）
+python3 -m pytest tests/ -q
+python3 -m pytest -q
+
+# 按模块运行
+python3 -m pytest tests/test_chem.py -q
+python3 -m pytest tests/test_fragments.py -q
+python3 -m pytest tests/test_db.py -q
+python3 -m pytest tests/test_assess.py -q
+python3 -m pytest tests/test_provenance.py -q
+python3 -m pytest tests/test_assembly.py -q
+python3 -m pytest tests/test_config.py -q
+python3 -m pytest tests/test_cli.py -q
 ```
 
-参数说明：
-- `mol.mol`: 第一个分子文件
-- `chain.mol`: 第二个分子文件
-- `0`: 第一个分子中要连接的原子索引（0开始）
-- `0`: 第二个分子中要连接的原子索引（0开始）
-- `output.mol`: 输出文件名
-- `bond_type`: 键类型（1=单键, 2=双键, 3=三键，默认为1）
+当前测试套件共 **142 个测试全部通过**（`python3 -m pytest tests/ -q`，含 chem/fragments/db/assess/assembly/provenance/config/cli；以实际运行输出为准）。约定：测试离线、快速（单文件 < 30 s）、使用 `tmp_path`、不写项目目录外文件。
 
-## 算法原理
+**性能基准**（方法学与指标定义见 [docs/04_benchmark.md](docs/04_benchmark.md)；原始数据待 `docs/04_benchmark_data.md`）：
 
-### 向量对齐拼接流程
-
-1. **加载分子**：读取`.mol`文件，保留3D坐标和H原子
-2. **位点识别**：识别X-H键对，确定拼接方向向量
-3. **计算旋转**：使用Rodrigues旋转公式计算旋转矩阵
-4. **刚性变换**：对分子B进行旋转+平移，使其键向量与分子A呈180°
-5. **分子合并**：使用RDKit的`CombineMols`合并两个分子
-6. **成键删除**：删除冗余H原子，在指定位点形成新化学键
-7. **输出结果**：保存为`.mol`格式
-
-### Rodrigues旋转公式
-
-任意3D旋转可通过Rodrigues公式实现：
-
-```
-R = I + sin(θ)×K + (1-cos(θ))×K²
+```bash
+python3 scripts/benchmark.py                       # 默认 1/2/4/8 进程
+python3 scripts/benchmark.py --workers 1,4,8 --layers 2
+python3 scripts/benchmark.py --out docs/04_benchmark_data.md
 ```
 
-其中：
-- `I` 是3×3单位矩阵
-- `θ` 是旋转角度
-- `K` 是由旋转轴构成的反对称矩阵
-- 旋转轴 = v1 × v2（叉乘）
+基准脚本包含：单次 splice 微基准、1/2/4/8 进程并行扩展性、跨进程结果确定性校验，输出 Markdown + JSON 原始数据。
 
-## 文件结构
+**正式基准摘要**（16 核 / Python 3.13.5 / RDKit 2025.09.6；`layers=2`、4 个示例片段、每配置独立 DB）：splice **1.79 ms/op**（558.6 ops/s）、assess **6.24 ms/op**（160.2 ops/s）；1/2/4/8 workers 组合耗时 **27.53 / 13.75 / 7.90 / 5.22 s**（speedup 1.00 / 2.00 / 3.48 / 5.27，并行效率 1.00 / 1.00 / 0.87 / 0.66），四种配置最终产物集合完全一致（**2078**）；回放校验 `product#572` 通过（13.39 ms）。完整表格/原始数据见 [docs/04_benchmark.md](docs/04_benchmark.md) 与 [docs/04_benchmark_data.md](docs/04_benchmark_data.md)。
 
-```
-Molecule_Splicing_3D/
-├── main.py                      # 向量对齐拼接主程序
-├── merge_molecules.py           # 简单拼接工具
-├── getBackboneMergedPoint.py   # 潜在结合位点识别
-├── pyproject.toml               # 项目配置
-└── README.md                    # 本文件
-```
+---
 
-## 潜在结合位点定义
+## 项目状态与限制
 
-潜在结合位点是指满足以下条件的原子：
+**已实现并经过集成验证（以代码为准）**：数据模型/配置（`models.py`/`config.py`）、单步拼接与位点识别（`chem.py`）、片段库（`fragments.py`）、结构评估（`assess.py`）、SQLite 数据层（`db.py`）、逐层并行组合（`assembly.py`）、溯源/回放/导出（`provenance.py`）、命令行（`cli.py`）、示例片段与配置生成（`examples.py` + `scripts/make_examples.py`）。`python3 -m molassembly.cli demo --workdir /tmp/demo_test --layers 2 --workers 4 --force` 已由项目维护者端到端验证通过（片段→组合→评估→去重→查询→追溯回放→导出）；`python3 -m pip wheel --no-deps .` 可构建 `molassembly-0.2.0` wheel，安装后 `molassembly --help` 可用；`python3 -m pytest tests/ -q` 当前 **142 passed**。
 
-1. 是非H原子（C、N、O、S等）
-2. 与至少一个H原子相连（形成X-H键）
-3. 不含H的配位数在指定范围内
-   - 碳原子：degree ∈ (1, 3]（即2或3）
-   - 氮原子：degree = 2
-4. 按对称性分组：相同化学环境的原子归为一组
+**已知限制**：
 
-返回格式：
-- `find_potential_merging_sites()`: `{"c_sites": [(idx, [h_idx1, ...]), ...], "n_sites": [...]}`
-- `get_symm_sites()`: `{"c_symm_dict": [[idx1, idx2], ...], "n_symm_dict": [...]}`
+- 组合数随 `layers` 指数增长，必须结合 `fragment_ids` / `max_states_per_layer` / `max_products` / 对称去重 / 评估剪枝使用；
+- 当前只做**线性链**（每层每臂接 1 个片段），不做分支/环状组合（可扩展方向）；
+- 片段 `fragment_id` 被产物引用后应视为**不可变**（否则历史产物 `replay_product` 会因 InChIKey 不一致而拒绝）；
+- SQLite 单写者：组合主进程串行写库，worker 不写库；
+- `store_intermediates` 在 `layers>0` 时必须为 `true`（线性链 `parent_id`/回放依赖真实中间节点；显式 `false` 会被拒绝；`layers=0` 无中间态可存）；中间态入库使 DB 体积随节点数增长，轻量中间态为未来优化方向；
+- **本文档不承诺任何性能数字**（绝对耗时随环境变化）；并发效率/吞吐/内存的实际数据以 [docs/04_benchmark.md](docs/04_benchmark.md) 的正式实测为准（含 1/2/4/8 workers 扩展性与确定性校验）；
+- `legacy/` 为原始原型存档，仅参考阅读，不被构建/测试引用。
 
-## 注意事项
+---
 
-- 输入的`.mol`文件必须包含3D坐标
-- 原子索引从0开始
-- pair参数为0-based索引对：(非H原子索引, H原子索引)
-- 拼接后会自动删除连接位点的冗余H原子
-- 默认键长为1.54 Å（可调整）
+## 文档索引
+
+| 文档 | 内容 |
+|---|---|
+| [README.md](README.md) | 项目总览、快速开始、配置说明（本文件） |
+| [docs/01_repo_analysis.md](docs/01_repo_analysis.md) | 原始仓库逐文件分析、算法原理、**代码级问题清单 P01–P20**、与原目标的差距 |
+| [docs/02_improvement_plan.md](docs/02_improvement_plan.md) | 四条需求的改进方案：SQLite 表设计/去重、评估指标/阈值/评分、Phase L/R 并行架构与复杂度分析、AtomSource/RLE/装配树/回放/导出 |
+| [docs/INTERFACES.md](docs/INTERFACES.md) | 模块接口契约（权威：数据结构、签名、工程约定） |
+| [docs/03_usage.md](docs/03_usage.md) | 详细使用指南：完整 CLI 参考、配置、Python API、追溯/导出、排错 |
+| [docs/04_benchmark.md](docs/04_benchmark.md) | 性能基准：方法学、指标定义、环境、实测结果与数据文件说明（数字以实测为准） |
+
+---
 
 ## License
 
-MIT
+本项目采用 **MIT License**，见根目录 [LICENSE](LICENSE)（Copyright © 2026 Tiny-Cube）。
+
+原始原型 `Molecule_Splicing_3D` 同样以 MIT 协议发布，其源码以只读存档形式保留在 `legacy/` 中，作为本项目的算法来源与对照；`legacy/` 不参与构建、不随包分发。

@@ -1,0 +1,86 @@
+{
+  "version": "0.2.0",
+  "layers": 2,
+  "relax": false,
+  "micro_splice": {
+    "op": "splice (3D align + 24 torsion samples + sanitize + InChIKey)",
+    "count": 150,
+    "ok": 150,
+    "total_sec": 0.2685,
+    "ms_per_op": 1.79,
+    "ops_per_sec": 558.6
+  },
+  "micro_assess": {
+    "op": "assess (validity + steric + planarity + synth)",
+    "count": 40,
+    "total_sec": 0.2497,
+    "ms_per_op": 6.242,
+    "ops_per_sec": 160.2
+  },
+  "scaling": [
+    {
+      "workers": 1,
+      "ok": true,
+      "error": "",
+      "elapsed_sec": 27.528,
+      "splice_jobs": 4568,
+      "assessed": 2078,
+      "final_products": 2078,
+      "throughput_ops_per_sec": 241.4,
+      "sample_product_id": 572,
+      "deterministic": true,
+      "speedup": 1.0,
+      "parallel_efficiency": 1.0
+    },
+    {
+      "workers": 2,
+      "ok": true,
+      "error": "",
+      "elapsed_sec": 13.754,
+      "splice_jobs": 4568,
+      "assessed": 2078,
+      "final_products": 2078,
+      "throughput_ops_per_sec": 483.2,
+      "sample_product_id": 572,
+      "deterministic": true,
+      "speedup": 2.0,
+      "parallel_efficiency": 1.0
+    },
+    {
+      "workers": 4,
+      "ok": true,
+      "error": "",
+      "elapsed_sec": 7.9,
+      "splice_jobs": 4568,
+      "assessed": 2078,
+      "final_products": 2078,
+      "throughput_ops_per_sec": 841.3,
+      "sample_product_id": 572,
+      "deterministic": true,
+      "speedup": 3.48,
+      "parallel_efficiency": 0.87
+    },
+    {
+      "workers": 8,
+      "ok": true,
+      "error": "",
+      "elapsed_sec": 5.22,
+      "splice_jobs": 4568,
+      "assessed": 2078,
+      "final_products": 2078,
+      "throughput_ops_per_sec": 1273.2,
+      "sample_product_id": 572,
+      "deterministic": true,
+      "speedup": 5.27,
+      "parallel_efficiency": 0.659
+    }
+  ],
+  "replay_check": {
+    "product_id": 572,
+    "ok": true,
+    "errors": [],
+    "elapsed_ms": 13.39
+  },
+  "cpu_count": 16,
+  "timestamp": "2026-11-30 02:33:57"
+}

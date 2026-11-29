@@ -1,0 +1,671 @@
+# 03 · 使用指南：CLI 与 Python API
+
+> **适用版本**：molassembly 0.2.0（`python3 -m molassembly.cli --version` 可查看）。
+> **前置阅读**：[`README.md`](../README.md)（项目总览/快速开始）、[`02_improvement_plan.md`](./02_improvement_plan.md)（设计与配置语义）。
+> **命令口径**：本文命令按当前 `cli.py` 实际实现编写；以 `python3 -m molassembly.cli <subcommand> --help` 为最终依据。
+> 所有示例使用示例片段库（[`examples/`](../examples/)）与 `out/molassembly.db`，可按顺序直接复制执行。
+
+---
+
+## 1. 安装与自检
+
+### 1.1 环境
+
+| 项 | 要求 |
+|---|---|
+| Python | 3.11+（推荐 3.13；开发环境为 3.13.5） |
+| 运行依赖 | `rdkit>=2025.9.3`、`numpy>=1.26` |
+| 测试依赖 | `pytest>=8` |
+| 网络 | 不需要（离线可用） |
+
+```bash
+cd molecule_assemble
+python3 -c "import rdkit, numpy; print('rdkit', rdkit.__version__)"
+python3 -m molassembly.cli --version
+python3 -m molassembly.cli --help
+```
+
+### 1.2 安装方式
+
+```bash
+# 方式 A：源码目录内直接运行（推荐；无需安装）
+python3 -m molassembly.cli --help
+
+# 方式 B：可编辑安装（获得 `molassembly` 命令入口；--no-deps 避免联网解析依赖）
+python3 -m pip install -e . --no-deps
+molassembly --help
+
+# 方式 C：先构建 wheel 再安装（离线分发/离线安装；已验证可构建）
+python3 -m pip wheel --no-deps .
+python3 -m pip install ./molassembly-0.2.0-py3-none-any.whl --no-deps
+molassembly --version
+```
+
+> 方式 B/C 需要本地已具备 `setuptools>=68` 等构建依赖；完全离线环境可直接用方式 A。
+
+### 1.3 一键自检（demo）
+
+```bash
+python3 -m molassembly.cli demo --workdir /tmp/molassembly_demo --force
+```
+
+成功时会依次打印片段库、组合进度、数据库统计、Top5 产物、装配链/回放校验结果，并在 `/tmp/molassembly_demo/` 下生成：
+
+```
+molassembly.db            # SQLite 数据库
+fragments.json            # 片段库 JSON
+fragments/*.mol           # 10 个示例片段
+assembly.json             # 单片段核心配置（layers=2）
+assembly_two_unit_core.json  # 两片段核心配置（layers=1）
+products.sdf / products.csv / products.jsonl  # 导出产物
+top_product.svg           # Top 产物按片段着色的 2D 结构图
+```
+
+demo 默认 `layers=2`、`workers=auto`（`0 → min(8, CPU)`）；支持 `--layers/--workers/--max-products/--relax/--quiet`。耗时量级参见 [`04_benchmark.md`](./04_benchmark.md)（最终代码实测：4 workers 下组合约 7.8–7.9 s，4568 次拼接作业/2078 个最终产物/570 个 arm 节点；demo 全流程约 10.5 s；16 核环境）。
+
+---
+
+## 2. 核心概念速览
+
+| 概念 | 说明 |
+|---|---|
+| 片段（fragment） | 片段库中的 3D 分子（molblock + 显式 H + 位点元数据）；`fragment_id` 稳定标识 |
+| 核心（core） | 组合起点，由 1 或 2 个片段组成；`kind='core'`、`layer=0`；有 2 个开放位点 L/R |
+| 臂（arm） | 组合中间态；`kind='arm'`、`layer=max(depth_l,depth_r)` |
+| 产物（product） | 左右臂都到 n 层；`kind='product'`、`layer=n`、`depth_l=depth_r=n` |
+| `layers=n` | **每个臂**延伸 n 个片段（总片段数 = 核心单元数 + 2n）；`n=0` 时核心本身以 identity 产物节点入库 |
+| 开放位点 | 当前仍可继续成键的 X–H 位点；成键后 H 被删除、位点失效 |
+| `run_id` | 一次组合运行的唯一 id；写入 `runs.config_json` 与所有节点 |
+| 去重 | **仅最终产物** `kind='product'` 全局 InChIKey 唯一；`core/arm` 允许跨 run 重复（回放/审计需要）；运行内中间态去重键 = `(InChIKey, 开放位点签名)`，以保留「同一中间态从不同剩余位点继续延伸」的分支 |
+
+> 更严谨的语义与不变量见 [02 §1.4/§1.5](./02_improvement_plan.md#14-全局不变式所有模块共同遵守)。
+
+---
+
+## 3. 片段库管理
+
+### 3.1 生成示例片段（可选）
+
+```bash
+# 生成 examples/：10 个示例片段 + fragments.json + assembly.json + assembly_two_unit_core.json
+python3 scripts/make_examples.py
+
+# 或写到指定目录
+python3 scripts/make_examples.py --out /tmp/my_examples
+```
+
+示例片段来自 SMILES 经 ETKDG 确定性生成 3D（固定 seed），可随时重建。
+
+### 3.2 导入片段
+
+```bash
+# 从 fragments.json 导入（推荐：保留 JSON 中的 fragment_id）
+python3 -m molassembly.cli fragments import --db out/molassembly.db --json examples/fragments.json
+
+# 从 .mol 目录导入（片段 id 会按「文件名 + 结构哈希」重新生成，可能与 JSON 导入不同）
+python3 -m molassembly.cli fragments import --db out/molassembly.db --dir examples/fragments
+```
+
+导入行为：
+
+- 使用 `upsert_fragment`：`fragment_id` 已存在则覆盖更新，不存在则插入；
+- 输出导入数量与片段表（id/名称/SMILES/位点数/位点对称类数）；
+- `--json` 与 `--dir` 至少给一个，否则退出码 2。
+
+### 3.3 从 SMILES 构建单个片段
+
+```bash
+python3 -m molassembly.cli fragments build \
+    --db out/molassembly.db \
+    --name 吡啶 \
+    --smiles c1ccncc1
+
+# 自定义 fragment_id / 显式指定位点（atom_idx,h_idx 对，分号分隔）
+python3 -m molassembly.cli fragments build \
+    --db out/molassembly.db \
+    --name 间位取代苯 \
+    --smiles c1ccccc1 \
+    --id manual-benzene-1 \
+    --explicit-sites "0,6;3,9"
+```
+
+说明：
+
+- 输入为 SMILES 或 2D/无 H 结构时，会**自动补显式 H 并 3D 嵌入**（ETKDG，确定性 seed）+ MMFF 优化；
+- 未给 `--explicit-sites` 时按 `SiteConfig` 规则自动识别位点；
+- 输出会列出识别到的位点 `(atom_idx, h_idx, element)`。
+
+### 3.4 查看 / 删除片段
+
+```bash
+# 列表（表格）
+python3 -m molassembly.cli fragments list --db out/molassembly.db
+
+# 列表（JSON，脚本友好）
+python3 -m molassembly.cli fragments list --db out/molassembly.db --json
+
+# 详情（含位点表：原子/氢索引、元素、重原子度、芳香性、对称序）
+python3 -m molassembly.cli fragments show --db out/molassembly.db --id frag-5904d865
+
+# 删除（存在返回 0，不存在返回 1）
+python3 -m molassembly.cli fragments delete --db out/molassembly.db --id frag-5904d865
+```
+
+### 3.5 片段 JSON 结构
+
+`examples/fragments.json` 结构为 `{"fragments": [record, ...]}`，单条记录字段与 `FragmentSpec` 对应：
+
+```json
+{
+  "fragment_id": "frag-5904d865",
+  "name": "苯",
+  "molblock": "...V2000 molblock（3D，显式 H）...",
+  "smiles": "c1ccccc1",
+  "inchi_key": "UHOVQNZJYSORNB-UHFFFAOYSA-N",
+  "formula": "C6H6",
+  "n_atoms": 12,
+  "n_heavy_atoms": 6,
+  "sites": [
+    {"atom_idx": 0, "h_idx": 6, "element": "C", "heavy_degree": 2, "aromatic": true, "symmetry_rank": 0}
+  ],
+  "source": "examples:c1ccccc1",
+  "props": {}
+}
+```
+
+> 位点 `atom_idx/h_idx` 都是**片段分子内 0-based 索引**。片段入库后其 `molblock` 应视为**不可变**（见 [02 §2.2](./02_improvement_plan.md#22-表结构与-dbpy-实际-ddl-对齐)）。
+
+---
+
+## 4. 建库与运行记录
+
+### 4.1 初始化数据库
+
+```bash
+python3 -m molassembly.cli init-db --db out/molassembly.db
+```
+
+- 幂等：已存在且 schema 版本匹配时直接打开；
+- 自动创建父目录；
+- SQLite 设置：`journal_mode=WAL`、`synchronous=NORMAL`、`foreign_keys=ON`、`busy_timeout=30000`；
+- 输出初始统计（节点/片段/运行数）。
+
+### 4.2 运行记录
+
+```bash
+# 最近运行列表（run_id/status/开始时间/最终产物数/拼接作业数/耗时）
+python3 -m molassembly.cli runs list --db out/molassembly.db --limit 10
+
+# 单次运行详情（JSON：config 快照、stats、时间）
+python3 -m molassembly.cli runs show --db out/molassembly.db --run-id <run_id>
+```
+
+`runs.config_json` 保存本次运行的完整 `AssemblyConfig`，可用于复现与对比。
+
+---
+
+## 5. 组合运行
+
+### 5.1 配置方式一：JSON 配置文件
+
+```bash
+python3 -m molassembly.cli assembly run --db out/molassembly.db --config examples/assembly.json
+```
+
+单片段核心示例（`examples/assembly.json`）：
+
+```json
+{
+  "core": { "core_id": "demo-core", "units": ["frag-5904d865"] },
+  "layers": 2,
+  "fragment_ids": ["frag-5904d865", "frag-4eeeb91f", "frag-6fc03e72", "frag-3b858c28"],
+  "n_workers": 0,
+  "chunk_size": 32,
+  "assess": { "relax": false }
+}
+```
+
+两片段核心示例（`examples/assembly_two_unit_core.json`，核心先由两个片段拼成，再各臂延伸 1 层）：
+
+```json
+{
+  "core": {
+    "core_id": "two-unit-core",
+    "units": ["frag-4eeeb91f", "frag-6fc03e72"],
+    "joins": [[0, 0]]
+  },
+  "layers": 1,
+  "fragment_ids": ["frag-5904d865", "frag-4eeeb91f", "frag-6fc03e72", "frag-3b858c28"],
+  "n_workers": 0
+}
+```
+
+字段完整说明见 [02 §6](./02_improvement_plan.md#6-配置参考molassemblyconfigpy已实现)。常用语义：
+
+| 字段 | 说明 |
+|---|---|
+| `core.units` | 1 或 2 个片段 id |
+| `core.joins` | 2 片段时 `[(A 的位点序号, B 的位点序号)]` |
+| `core.open_sites` | 左右臂开放位点序号 `[L, R]`；缺省自动（对称类代表 + 最远位点） |
+| `layers` | 每臂层数 n（总片段数 = 核心单元数 + 2n） |
+| `fragment_ids` | 参与组合的片段白名单；缺省 = 库中全部 |
+| `min_inner_sites` | 内层片段最少位点数（默认 2） |
+| `growth_site_strategy` | `farthest`/`first`/`all`；`farthest` = **拓扑距离（BFS 键数）最远** + 对称序/原子索引确定性打破并列（与构象细节无关） |
+| `max_products` / `max_states_per_layer` | 规模上限（截断会标记 `truncated`） |
+| `n_workers` / `chunk_size` | 进程数（0=自动）/ 并行 chunk 大小 |
+| `dedupe_against_db` | 最终产物与 DB 去重（默认 true） |
+| `assess_intermediates` | 默认只评估最终产物；true 时 arm 节点也并行评估并入库（status=pass/warn/reject），`stats.assessed` 计入中间态 |
+| `store_intermediates` | **`layers>0` 时必须为 true**（线性链父节点/回放依赖中间态入库；false 会被拒绝运行；`layers=0` 无中间态可存） |
+| `store_rejected` | 是否把 reject 产物也入库（默认 false，作用于最终产物） |
+| `assess.relax` 等 | 评估/松弛参数 |
+
+> `site`/`seed`/`allow_multisite_atom`/`remove_h`/`rigid_align` 已不是 assembly JSON 字段（旧 JSON 中的这些键会被静默忽略）；`SiteConfig` 仅用于构建 `FragmentLibrary`/片段入库，片段 3D 生成 seed 属于 `FragmentLibrary(seed=0xF00D)`。
+
+### 5.2 配置方式二：命令行参数
+
+```bash
+# 单片段核心
+python3 -m molassembly.cli assembly run --db out/molassembly.db \
+    --fragments examples/fragments.json \
+    --core-units frag-5904d865 \
+    --fragment-ids frag-5904d865,frag-4eeeb91f,frag-6fc03e72,frag-3b858c28 \
+    --layers 2 \
+    --workers 8 \
+    --max-products 5000
+
+# 两片段核心：先拼核心（位点序号 0,0），再各臂延伸 1 层
+python3 -m molassembly.cli assembly run --db out/molassembly.db \
+    --fragments examples/fragments.json \
+    --core-units frag-4eeeb91f,frag-6fc03e72 --core-joins "0,0" \
+    --layers 1
+```
+
+| 参数 | 说明 |
+|---|---|
+| `--config PATH` | 读取 JSON 配置 |
+| `--fragments PATH` | 片段库 JSON；不传则从 DB 读取 |
+| `--fragments-dir DIR` | 片段 .mol 目录 |
+| `--core-units id[,id]` | 核心片段（1 或 2 个） |
+| `--core-joins "i,j"` | 两片段核心的拼接位点序号 |
+| `--layers N` | 每臂延伸层数（默认 2） |
+| `--fragment-ids a,b,c` | 参与组合的片段白名单 |
+| `--workers N` | 进程数（0=自动） |
+| `--max-products N` | 最终产物上限 |
+| `--max-states N` | 每层中间态上限 |
+| `--growth-strategy {farthest,first,all}` | 延伸位点策略（`farthest` = 拓扑距离最远 + 确定性 tie-break） |
+| `--torsion-samples N` | 新键轴二面角采样数（0/1 关闭；默认 24） |
+| `--relax` | 评估时做局部 MMFF 松弛 |
+| `--quiet` | 不打印进度 |
+
+**配置优先级**：给 `--config` 时先加载 JSON，然后**命令行显式给出的** `--layers/--workers/--fragment-ids/--max-products/--max-states/--growth-strategy/--torsion-samples/--relax` 覆盖配置对应字段；`--core-units/--core-joins` 只在没有 `--config` 时用于构造核心。两者混用时以 `--config` 的核心为准。
+
+### 5.3 进度与结果
+
+运行中（未加 `--quiet`）会打印：
+
+```
+[运行] run_id=... layers=... 片段数=... workers=...
+  Phase L depth=1/2 候选作业=... 唯一状态=... elapsed=...s
+  Phase R depth=1/2 ...
+[完成] 耗时=...s 拼接作业=... 评估=... 最终产物=... 拒绝=... 去重(库)=...
+```
+
+结束后打印 `run_id`、统计 JSON（`splice_jobs/splice_ok/splice_fail/dedupe_in_run/dedupe_db/assessed/rejected/inserted/duplicates/final_products/elapsed_sec/...`）以及若干最终产物 id。完整统计可用 `runs show --run-id <id>` 查看。
+
+### 5.4 失败与重跑
+
+- 核心构建失败（片段缺失、位点不足、拼接失败）→ 整次运行失败（退出码 1）；
+- 单个候选拼接失败/评估异常 → 跳过并计数，不中断；
+- 重跑同一配置时，最终产物依赖 DB 去重（`dedupe_against_db`）避免重复；`core/arm` 中间态按设计允许跨 run 重复；
+- 当前未实现断点续跑（checkpoint/resume）：大任务建议先用 `--max-states/--max-products` 控制规模，或按层分批。
+
+---
+
+## 6. 产物查询
+
+### 6.1 列表
+
+```bash
+# 默认：kind=product、limit=20
+python3 -m molassembly.cli products list --db out/molassembly.db
+
+# 按层 / 分数 / 状态 / 分子式 / InChIKey 过滤
+python3 -m molassembly.cli products list --db out/molassembly.db --layer 2 --min-score 0.7
+python3 -m molassembly.cli products list --db out/molassembly.db --status warn
+python3 -m molassembly.cli products list --db out/molassembly.db --formula C18H14
+python3 -m molassembly.cli products list --db out/molassembly.db --inchi-key UHOVQNZJYSORNB-UHFFFAOYSA-N
+
+# 排序/分页/JSON
+python3 -m molassembly.cli products list --db out/molassembly.db \
+    --order-by score_total --descending --limit 50 --offset 0
+python3 -m molassembly.cli products list --db out/molassembly.db --json
+```
+
+参数要点：`--kind {product,arm,core}`（默认 product）、`--status {pass,warn,reject,intermediate,core}`、`--min-score/--max-score`、`--order-by`（白名单字段，如 `product_id/layer/score_total/mw`）、`--descending`。
+
+### 6.2 详情
+
+```bash
+python3 -m molassembly.cli products show --db out/molassembly.db --id 540
+python3 -m molassembly.cli products show --db out/molassembly.db --id 540 --json
+```
+
+详情包含：`product_id/run_id/kind/layer/depth_l/depth_r/parent_id/fragment_id/seed_fragment_ids/smiles/inchi_key/formula/mw/n_atoms/status/assessment/atom_sources/open_sites`。
+
+### 6.3 状态更新与删除
+
+```bash
+# 手动标记状态（仅 status 字段）
+python3 -m molassembly.cli products update --db out/molassembly.db --id 540 --status warn
+
+# 删除节点（默认级联删除所有后代，返回删除节点数）
+python3 -m molassembly.cli products delete --db out/molassembly.db --id 540
+
+# 只删除该节点（不级联；可能留下孤儿 parent_id 引用，谨慎使用）
+python3 -m molassembly.cli products delete --db out/molassembly.db --id 540 --no-cascade
+```
+
+### 6.4 数据库统计
+
+```bash
+python3 -m molassembly.cli stats --db out/molassembly.db
+python3 -m molassembly.cli stats --db out/molassembly.db --json
+```
+
+统计项：节点总数、片段数、运行数、按 kind/status/layer 分布、最高分、平均分，以及最近运行表。
+
+> 片段级筛选：DB API 支持 `list_products(fragment_id=...)`（匹配**该节点自身接入的片段**）；CLI `products list` 暂未暴露 `--fragment-id`，可用 Python API（见 §8）。
+
+---
+
+## 7. 追溯、回放校验与导出
+
+### 7.1 追溯
+
+```bash
+# 装配链（root core → 各层 arm → product），含每个节点的位点/来源片段/分数
+python3 -m molassembly.cli trace --db out/molassembly.db --id 540
+
+# 追溯产物中某个原子的来源片段/片段内原子
+python3 -m molassembly.cli trace --db out/molassembly.db --id 540 --atom 5
+
+# 以该节点为根的装配树（后代）
+python3 -m molassembly.cli trace --db out/molassembly.db --id 540 --tree --max-depth 6
+```
+
+### 7.2 回放重建强校验
+
+```bash
+python3 -m molassembly.cli trace --db out/molassembly.db --id 540 --verify
+```
+
+`--verify` 从核心出发，按库内记录的位点与片段**重放全部拼接**，逐节点校验：
+
+- 能否成功拼接；
+- `InChIKey` 是否与库内一致；
+- 最终产物 `InChIKey` 是否一致；
+- 原子数/原子来源长度是否一致（`verify_provenance` 沿链累积校验逐原子来源）。
+
+校验失败通常意味着装配链/原子映射损坏，或**片段库中该片段结构已改变**（片段不可变约定被破坏），而不是回放工具本身的问题。
+
+### 7.3 单产物导出到 SDF
+
+```bash
+python3 -m molassembly.cli trace --db out/molassembly.db --id 540 --sdf out/mol.sdf
+```
+
+> `--sdf` 会把该产物（含 provenance 属性）单独写成 SDF（内部走 `provenance.export_sdf_records(records, path)`，不依赖 DB filters）；导出的 SDF 带按片段编号的 atom map 与 `atom_sources_rle` 属性，可被 RDKit 读回，且 `molassembly dedupe --mol out/mol.sdf` 能正确识别其身份。若只想批量导出，用 §7.4 的 `export`。
+
+### 7.4 导出
+
+```bash
+# SDF：结构 + provenance 属性 + 按片段着色的 atom map（默认只导最终产物）
+python3 -m molassembly.cli export --db out/molassembly.db --format sdf --out out/products.sdf
+
+# CSV：摘要表（不含坐标）
+python3 -m molassembly.cli export --db out/molassembly.db --format csv --out out/products.csv
+
+# JSONL：逐行完整记录（默认不含 molblock；--include-molblock 可包含）
+python3 -m molassembly.cli export --db out/molassembly.db --format jsonl --out out/products.jsonl
+
+# 过滤：层/状态/分数；--kind all 可包含 core/arm 中间态
+python3 -m molassembly.cli export --db out/molassembly.db --format sdf --out out/top.sdf \
+    --kind product --layer 2 --min-score 0.7
+python3 -m molassembly.cli export --db out/molassembly.db --format jsonl --out out/all.jsonl \
+    --kind all --include-molblock
+```
+
+导出内容约定：
+
+- **SDF**：每个节点一条记录；分子级属性包含 `product_id/name/smiles/inchi_key/formula/layer/kind/status/score_total/scores/flags/fragment_ids/lineage_ids/atom_sources_rle/generation_method`；`--no-atom-maps` 可关闭按片段着色的 atom map 编号；
+- **CSV**：`product_id,run_id,kind,layer,depth_l,depth_r,parent_id,fragment_id,smiles,inchi_key,formula,n_atoms,n_heavy_atoms,mw,status,score_total,flags,fragment_ids`；
+- **JSONL**：完整 `ProductRecord` 字段；`--include-molblock` 时包含 3D molblock；
+- `export` **默认只导最终产物**；显式 `--kind all` 或无 kind 过滤（Python API）才包含中间态。
+
+---
+
+## 8. Python API 速查
+
+### 8.1 片段库
+
+```python
+from molassembly.fragments import FragmentLibrary
+
+lib_json = FragmentLibrary.from_json("examples/fragments.json")
+lib_dir = FragmentLibrary.from_directory("examples/fragments")     # .mol 目录
+lib = FragmentLibrary()
+lib.add_from_smiles("吡啶", "c1ccncc1")
+lib.add("自定义", "path/to/mol.mol")   # 也接受 Chem.Mol / molblock 字符串
+```
+
+### 8.2 数据库 CRUD
+
+```python
+from molassembly.db import Database
+
+with Database("out/molassembly.db") as db:
+    # 片段
+    for frag in lib_json:
+        db.upsert_fragment(frag)
+    frag = db.get_fragment("frag-5904d865")
+
+    # 运行记录
+    runs = db.list_runs(limit=5)
+    run = db.get_run(runs[0]["run_id"])
+
+    # 产物查询（DB API 支持 fragment_id / run_id / parent_id 等过滤）
+    products = db.list_products(kind="product", layer=2, min_score=0.7,
+                                order_by="score_total", descending=True, limit=10)
+    n = db.count_products(kind="product")
+    children = db.get_children(540)
+    chain = db.get_ancestors(540)          # root-first，不含自身
+    stats = db.stats()
+```
+
+### 8.3 运行组合
+
+```python
+from molassembly.assembly import run_assembly
+from molassembly.config import load_assembly_config
+from molassembly.db import Database
+from molassembly.fragments import FragmentLibrary
+
+lib = FragmentLibrary.from_json("examples/fragments.json")
+cfg = load_assembly_config("examples/assembly.json")
+cfg.n_workers = 4
+cfg.max_products = 5000
+
+with Database("out/molassembly.db") as db:
+    result = run_assembly(db, lib, cfg)
+    print(result.run_id, result.ok, result.stats["final_products"], len(result.final_product_ids))
+```
+
+### 8.4 追溯/回放/导出
+
+```python
+from molassembly.db import Database
+from molassembly import provenance
+
+lib = FragmentLibrary.from_json("examples/fragments.json")
+with Database("out/molassembly.db") as db:
+    products = db.list_products(kind="product", limit=1)
+    if products:
+        pid = products[0].product_id
+        print(provenance.format_lineage(db, pid, lib))          # 装配链文本
+        print(provenance.trace_atom(db, pid, 0))                # 原子 0 的来源
+        print(provenance.verify_provenance(db, lib, pid))       # 逐原子来源校验
+        rep = provenance.replay_product(db, lib, pid)           # 从 core 重放
+        print(rep.ok, rep.final_inchi_key, rep.error)
+
+    # 导出（filters 与 db.list_products 一致；默认导最终产物）
+    provenance.export_sdf(db, "out/products.sdf")
+    provenance.export_csv(db, "out/products.csv")
+    provenance.export_jsonl(db, "out/products.jsonl", include_molblock=False)
+    # 只导某次运行/某层/某片段：传 filters
+    provenance.export_csv(db, "out/run.csv", filters={"run_id": "20261130-022330-a9944b"})
+    # 单条/自定义记录集合导出（不依赖 DB filters）
+    provenance.export_sdf_records(products, "out/one.sdf")
+```
+
+### 8.5 直接使用单步拼接原语
+
+```python
+from molassembly import chem
+from molassembly.models import SiteRef
+
+a = chem.load_molblock(frag_a.molblock)   # 或 chem.load_mol("path/to.mol")
+b = chem.load_molblock(frag_b.molblock)
+sa, sb = frag_a.sites[0], frag_b.sites[0]
+
+res = chem.splice_molecules(
+    a, SiteRef(sa.atom_idx, sa.h_idx),
+    b, SiteRef(sb.atom_idx, sb.h_idx),
+)
+if res.ok:
+    print(res.inchi_key, res.formula, res.junction.bond_length)
+    print("原子映射条目:", len(res.merged_to_final), "删除的 H:", res.deleted_merged)
+else:
+    print("拼接失败:", res.error)
+```
+
+> `splice_molecules` 是纯函数：不修改入参、失败返回 `ok=False` 的 `SpliceResult` 而不是抛异常；`merged_to_final` 可用于自建原子溯源。
+
+---
+
+## 9. 单分子评估与去重检查
+
+### 9.1 评估单个分子（不写库）
+
+```bash
+# 用 SMILES（自动补 H + 3D 嵌入）
+python3 -m molassembly.cli assess --smiles "c1ccc(-c2ccncc2)cc1"
+
+# 用 mol 文件 / molblock 文件
+python3 -m molassembly.cli assess --mol some.mol
+python3 -m molassembly.cli assess --molblock some.molblock
+
+# 开启可选 MMFF 局部松弛 / JSON 输出
+python3 -m molassembly.cli assess --smiles "c1ccc(-c2ccncc2)cc1" --relax --json
+```
+
+输出：`status`（pass/warn/reject）、`scores`（validity/steric/planarity/synth/total）、`flags`、`hard_failures`、全部 `metrics`。评估语义见 [02 §3](./02_improvement_plan.md#3-需求-2结构合理性--可合成性--位阻--平面性评估)。
+
+### 9.2 去重检查
+
+```bash
+python3 -m molassembly.cli dedupe --db out/molassembly.db --smiles "c1ccc(-c2ccncc2)cc1"
+python3 -m molassembly.cli dedupe --db out/molassembly.db --mol some.mol --json
+```
+
+退出码：**找到返回 0，未找到返回 1**（便于脚本判断）；参数缺失返回 2。注意：`dedupe` 查询的是 **`products` 表（装配节点，含 core/arm/product 所有 kind）**，不含 `fragments` 片段库；片段结构查重请用 `fragments list/show`（或 DB `get_fragment`/`fragments.inchi_key` 索引）。
+
+---
+
+## 10. 命令速查表
+
+| 命令 | 作用 | 常用参数 |
+|---|---|---|
+| `init-db` | 初始化/打开数据库 | `--db` |
+| `fragments import` | 导入片段 | `--db --json/--dir` |
+| `fragments build` | 从 SMILES 构建片段 | `--db --name --smiles [--id] [--explicit-sites]` |
+| `fragments list` | 列出片段 | `--db [--json]` |
+| `fragments show` | 片段详情 | `--db --id [--json]` |
+| `fragments delete` | 删除片段 | `--db --id` |
+| `assembly run` | 执行逐层组合 | `--db [--config] [--fragments] [--core-units] [--layers] [--workers] [--max-products] [--relax]` |
+| `products list` | 查询节点 | `--db [--kind] [--layer] [--status] [--min-score] [--order-by] [--json]` |
+| `products show` | 节点详情 | `--db --id [--json]` |
+| `products update` | 更新状态 | `--db --id --status` |
+| `products delete` | 删除节点 | `--db --id [--no-cascade]` |
+| `trace` | 装配链/原子/树/回放校验 | `--db --id [--atom] [--tree] [--verify] [--sdf]` |
+| `export` | 导出 SDF/CSV/JSONL | `--db --format --out [--kind] [--layer] [--status] [--min-score]` |
+| `stats` | 数据库统计 | `--db [--json] [--runs]` |
+| `runs list` | 运行列表 | `--db [--limit] [--json]` |
+| `runs show` | 运行详情 | `--db --run-id` |
+| `assess` | 单分子评估 | `--smiles/--mol/--molblock [--relax] [--json]` |
+| `dedupe` | 去重检查 | `--db --smiles/--mol [--json]` |
+| `demo` | 一键端到端演示 | `[--workdir] [--layers] [--workers] [--max-products] [--relax] [--force] [--quiet]` |
+
+> 通用：`--db` 默认 `molassembly.db`；`--version` 查看版本；`-h/--help` 查看子命令帮助。
+
+---
+
+## 11. 退出码约定
+
+| 退出码 | 含义 | 典型场景 |
+|---|---|---|
+| `0` | 成功 | 命令正常完成；`dedupe` 找到分子 |
+| `1` | 运行期错误/未找到 | `assembly run` 失败；`products/fragments show` 不存在；`dedupe` 未找到 |
+| `2` | 用法错误/参数缺失 | argparse 参数非法；`fragments import` 缺 `--json/--dir`；`assess` 缺输入；demo 工作目录非空且未加 `--force` |
+| `130` | 用户中断 | Ctrl-C |
+
+---
+
+## 12. 常见问题（FAQ）
+
+**Q1：产物数量为 0？**
+检查 `assembly run` 输出的 `splice_jobs/splice_fail`；确认核心/内层片段位点足够（内层需 ≥ `min_inner_sites=2` 且能继续延伸）；确认 `fragment_ids` 与库中 id 一致（用 `fragments list` 核对）。
+
+**Q2：产物全部 reject 或大量 warn？**
+用 `products list --status reject`（需配置 `"store_rejected": true` 才会入库）或对候选单独 `assess`；关注 `flags`（`SEVERE_CLASH`/`HIGH_SA`/`JUNCTION_TWIST`…）。刚性拼接的初始位阻可先开启 `assess.relax` 或检查片段构象质量。
+
+**Q3：组合太慢/太多？**
+优先加 `--max-states` / `--max-products`、缩小 `--fragment-ids`、减小 `--layers`；`--growth-strategy all` 会显著放大组合数；性能量级见 [04](./04_benchmark.md)。
+
+**Q4：为什么 `--dir` 导入的片段 id 和 JSON 不一样？**
+`--json` 保留记录中的 `fragment_id`；`--dir` 导入按「文件名 + 结构哈希」重新生成 id。混用两种导入方式时以 `fragments list` 为准，配置里使用实际 id。
+
+**Q5：`trace --verify` 失败？**
+常见原因：片段库中该片段的结构被修改（`fragment_id` 不可变约定被破坏）、数据库被手工改动、回放配置与生成配置不同。可先用 `verify_provenance` 定位第一个失败节点；必要时用 `export` 备份数据后重建。
+
+**Q6：SQLite 报 `database is locked`？**
+SQLite 单写者：组合运行时主进程写库；请勿同时启动多个写库命令（如两个 `assembly run` 写同一文件）。读查询可并发。必要时增大 `busy_timeout` 或先等待当前运行结束。
+
+**Q7：如何只查询/导出某一次运行或某个片段的产物？**
+CLI `export` 支持 `--layer/--status/--min-score`；更细的条件（`run_id`/`fragment_id`/`parent_id`）请用 Python API：`db.list_products(...)` 或 `provenance.export_* (filters={...})`。
+
+**Q8：如何只看最终产物、不含中间态？**
+默认即是：`products list` 默认 `--kind product`、`export` 默认只导最终产物；需要中间态时显式 `--kind arm/core`（列表）或 `--kind all`（导出）。
+
+**Q9：离线环境能跑吗？**
+可以：只依赖本机已安装的 rdkit/numpy；不需要网络。`pip install -e .` 可能需要本地构建依赖，完全离线建议直接用 `python3 -m molassembly.cli ...`。
+
+**Q10：`layers=0` 是什么意思？**
+不延伸任何臂：核心本身作为最终产物，以 identity 产物节点入库（参与去重/评估/回放），用于统一数据模型。
+
+**Q11：`store_intermediates=false` 为什么报错？**
+`layers>0` 时当前实现强制为 `true`：线性链组合的 `parent_id` 与回放依赖真实中间节点入库；显式 `false` 会被 `run_assembly` 以清晰 ValueError 拒绝。`layers=0` 没有中间态，不受此限制（未来可能支持不落 molblock 的轻量中间态）。
+
+**Q12：想让中间态也有评估结果？**
+在配置 JSON 中设置 `"assess_intermediates": true`：arm 节点会并行评估并随入库写入 `assessment_json`/`score_total`/`status`，`stats.assessed` 也计入中间态（中间态的 reject 仍会入库；`store_rejected` 只作用于最终产物）。
+
+---
+
+## 13. 相关文档
+
+| 文档 | 内容 |
+|---|---|
+| [`README.md`](../README.md) | 项目总览与快速开始 |
+| [`01_repo_analysis.md`](./01_repo_analysis.md) | 原始原型分析 + 代码级问题清单 |
+| [`02_improvement_plan.md`](./02_improvement_plan.md) | 设计/配置/算法/数据库/溯源细节 |
+| [`04_benchmark.md`](./04_benchmark.md) | 性能基准方法学与实测 |
+| [`INTERFACES.md`](./INTERFACES.md) | 模块接口契约（权威） |
