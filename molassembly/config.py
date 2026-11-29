@@ -1,0 +1,224 @@
+"""molassembly 配置对象（owner: Lead）。
+
+所有配置都是纯 dataclass，可 JSON 序列化；CLI 通过 ``load_assembly_config`` 读取 JSON。
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field, asdict
+from pathlib import Path
+from typing import Any
+
+
+# --------------------------------------------------------------------------- #
+# 片段位点识别
+# --------------------------------------------------------------------------- #
+@dataclass
+class SiteConfig:
+    """自动位点识别规则。
+
+    位点定义：非 H 原子 X，带有 >=1 个显式 H，删除一个 H 后仍能接受一个新键
+    （价态不超限）。化学上对应 X–H 偶联手柄。
+    """
+
+    elements: tuple[str, ...] = ("C", "N", "O", "S")
+    min_heavy_degree: int = 1
+    include_aromatic: bool = True
+    include_methyl: bool = True          # 端基 CH3 是否算位点
+    max_sites_per_fragment: int = 64     # 安全阀，防止链状分子位点爆炸
+    bond_order_for_site: int = 1         # 成新键的键级（用于价态可行性判断）
+
+
+# --------------------------------------------------------------------------- #
+# 拼接几何
+# --------------------------------------------------------------------------- #
+@dataclass
+class SpliceConfig:
+    """两分子 3D 向量对齐拼接参数。"""
+
+    target_bond_length: float = 1.54     # 新键目标键长（Å）
+    bond_type: int = 1                   # 新键键级
+    sanitize: bool = True
+    remove_h: bool = True
+    # 反向平行向量旋转时选轴策略：proper_rotation 修复旧原型 -I 镜像 bug
+    rigid_align: bool = True
+
+
+# --------------------------------------------------------------------------- #
+# 结构评估
+# --------------------------------------------------------------------------- #
+@dataclass
+class AssessConfig:
+    """结构合理性 / 可合成性 / 位阻 / 平面性评估参数。
+
+    阈值给的是"化学上合理"的默认值，可在 assembly JSON 中覆盖。
+    """
+
+    # -- 化学有效性 --------------------------------------------------------
+    allowed_elements: tuple[str, ...] = (
+        "H", "C", "N", "O", "S", "F", "Cl", "Br", "I", "P", "B", "Si",
+    )
+    allow_radicals: bool = False
+    allow_charges: bool = False
+    max_abs_charge: int = 0
+
+    # -- 位阻 --------------------------------------------------------------
+    vdw_scale_clash: float = 0.82        # d/(ri+rj) 低于该值算 clash
+    vdw_scale_severe: float = 0.70       # 更严重
+    vdw_scale_14: float = 0.78           # 1-4 原子对（拓扑距离 3）阈值
+    include_h_contacts: bool = False
+    max_clashes: int = 6                 # 超过则 warn
+    max_severe_clashes: int = 0          # 超过则硬性 reject
+
+    # -- 平面性 ------------------------------------------------------------
+    aromatic_ring_rmsd_max: float = 0.12     # Å，芳香环平面性
+    plane_tolerance: float = 0.25            # Å，整分子平面性统计用
+    junction_dihedral_max: float = 75.0      # 芳环-芳环连接二面角上限（度）
+
+    # -- 可合成性 ----------------------------------------------------------
+    max_sascore: float = 6.5             # SAscore 超过则 warn/reject
+    reject_sascore: float = 8.5          # 超过则硬性 reject
+    max_undefined_stereo: int = 0        # 超过则 warn
+    max_small_rings: int = 0             # 3/4 元环数量上限
+    use_pains: bool = True
+    use_brenk: bool = True
+
+    # -- 评分 --------------------------------------------------------------
+    weights: dict[str, float] = field(
+        default_factory=lambda: {
+            "validity": 0.30,
+            "steric": 0.25,
+            "planarity": 0.20,
+            "synth": 0.25,
+        }
+    )
+    pass_score: float = 0.62
+    warn_score: float = 0.45
+
+    # -- 局部松弛（可选，评估阶段执行） -------------------------------------
+    relax: bool = False
+    relax_max_iters: int = 300
+    relax_radius: float = 6.0            # 距成键原子该半径外的原子固定
+
+
+# --------------------------------------------------------------------------- #
+# 核心与组合
+# --------------------------------------------------------------------------- #
+@dataclass
+class CoreSpec:
+    """核心定义：1 个片段，或 2 个片段按给定位点先拼成核心。
+
+    units:      片段库中的 fragment_id 列表（1 或 2 个）
+    joins:      当 units 为 2 个时：[(unit0 的 site 序号, unit1 的 site 序号)]
+    open_sites: 核心拼好后用于左右臂延伸的剩余位点序号（按片段内 site 列表顺序）；
+                None 表示自动取前两个；顺序为 [L, R]。
+    """
+
+    core_id: str = "core"
+    units: list[str] = field(default_factory=list)
+    joins: list[tuple[int, int]] = field(default_factory=list)
+    open_sites: list[int] | None = None
+
+
+@dataclass
+class AssemblyConfig:
+    """逐层组合配置。"""
+
+    core: CoreSpec = field(default_factory=CoreSpec)
+    layers: int = 2                      # 每个臂延伸的片段层数 n（总片段数 = core + 2n）
+    fragment_ids: list[str] | None = None   # 参与组合的片段；None = 库中全部
+    min_inner_sites: int = 2             # 内层片段至少需要的潜在位点数量
+    allow_terminal_monotopic: bool = True   # 最外层允许只有 1 个位点的片段
+    growth_site_strategy: str = "farthest"  # farthest | first | all
+    allow_multisite_atom: bool = False   # 同一原子上多个 H 是否都算独立位点
+    max_products: int | None = None      # 最终产物数量上限（达到即停止）
+    max_states_per_layer: int | None = None  # 每层中间态上限（防爆炸）
+    dedupe_against_db: bool = True       # 最终产物与 DB 已有分子去重
+    assess_intermediates: bool = False   # 是否评估中间态（默认只评估最终产物）
+    store_rejected: bool = False         # 是否把 reject 产物也写入 DB
+    store_intermediates: bool = True     # 是否把中间态写入 DB（可追溯/回放需要）
+    n_workers: int = 0                   # 0 = 自动（min(8, cpu)）
+    chunk_size: int = 64                 # 每批并行任务 chunk
+    run_id: str = ""                     # 空 = 自动生成
+    seed: int = 0                        # 3D embedding 随机种子等
+    assess: AssessConfig = field(default_factory=AssessConfig)
+    splice: SpliceConfig = field(default_factory=SpliceConfig)
+    site: SiteConfig = field(default_factory=SiteConfig)
+
+
+# --------------------------------------------------------------------------- #
+# JSON 读写
+# --------------------------------------------------------------------------- #
+def _filter_fields(cls: Any, data: dict[str, Any]) -> dict[str, Any]:
+    names = set(cls.__dataclass_fields__)  # type: ignore[attr-defined]
+    return {k: v for k, v in data.items() if k in names}
+
+
+def assess_config_from_dict(data: dict[str, Any] | None) -> AssessConfig:
+    cfg = AssessConfig()
+    for k, v in _filter_fields(AssessConfig, data or {}).items():
+        if k == "weights" and isinstance(v, dict):
+            cfg.weights = {str(a): float(b) for a, b in v.items()}
+        else:
+            setattr(cfg, k, v)
+    return cfg
+
+
+def splice_config_from_dict(data: dict[str, Any] | None) -> SpliceConfig:
+    cfg = SpliceConfig()
+    for k, v in _filter_fields(SpliceConfig, data or {}).items():
+        setattr(cfg, k, v)
+    return cfg
+
+
+def site_config_from_dict(data: dict[str, Any] | None) -> SiteConfig:
+    cfg = SiteConfig()
+    for k, v in _filter_fields(SiteConfig, data or {}).items():
+        if k == "elements" and isinstance(v, list):
+            cfg.elements = tuple(str(x) for x in v)
+        else:
+            setattr(cfg, k, v)
+    return cfg
+
+
+def core_spec_from_dict(data: dict[str, Any] | None) -> CoreSpec:
+    data = data or {}
+    cfg = CoreSpec(
+        core_id=str(data.get("core_id", "core")),
+        units=[str(x) for x in data.get("units", [])],
+        joins=[tuple(int(y) for y in j) for j in data.get("joins", [])],  # type: ignore[misc]
+        open_sites=(
+            [int(x) for x in data["open_sites"]]
+            if data.get("open_sites") is not None
+            else None
+        ),
+    )
+    return cfg
+
+
+def assembly_config_from_dict(data: dict[str, Any]) -> AssemblyConfig:
+    cfg = AssemblyConfig()
+    for k in ("layers", "min_inner_sites", "allow_terminal_monotopic",
+              "growth_site_strategy", "allow_multisite_atom", "max_products",
+              "max_states_per_layer", "dedupe_against_db", "assess_intermediates",
+              "store_rejected", "store_intermediates", "n_workers", "chunk_size",
+              "run_id", "seed", "fragment_ids"):
+        if k in data:
+            setattr(cfg, k, data[k])
+    cfg.core = core_spec_from_dict(data.get("core"))
+    cfg.assess = assess_config_from_dict(data.get("assess"))
+    cfg.splice = splice_config_from_dict(data.get("splice"))
+    cfg.site = site_config_from_dict(data.get("site"))
+    if cfg.fragment_ids is not None:
+        cfg.fragment_ids = [str(x) for x in cfg.fragment_ids]
+    return cfg
+
+
+def load_assembly_config(path: str | Path) -> AssemblyConfig:
+    with open(path, "r", encoding="utf-8") as fh:
+        return assembly_config_from_dict(json.load(fh))
+
+
+def config_to_dict(cfg: AssemblyConfig) -> dict[str, Any]:
+    return asdict(cfg)

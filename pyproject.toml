@@ -1,9 +1,29 @@
 [project]
-name = "Molecule_Splicing_3D"
-version = "0.1.0"
-description = "Two molecules are Spliced together at specific, preserving 3D information."
+name = "molassembly"
+version = "0.2.0"
+description = "Core-fragment layer-wise 3D molecular assembly: SQLite CRUD/dedup, structural assessment, parallel engine, atom-level provenance"
 readme = "README.md"
 requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Tiny-Cube" }]
 dependencies = [
     "rdkit>=2025.9.3",
+    "numpy>=1.26",
 ]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+molassembly = "molassembly.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["molassembly"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
