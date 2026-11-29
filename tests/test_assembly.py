@@ -1,0 +1,344 @@
+"""assembly.py 集成测试：逐层组合、并行确定性、去重、层 0、双片段核心、拒绝与剪枝。"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from molassembly import provenance
+from molassembly.assembly import run_assembly
+from molassembly.config import AssemblyConfig, AssessConfig, CoreSpec, SpliceConfig
+from molassembly.db import Database
+from molassembly.fragments import FragmentLibrary
+from molassembly.models import Kind
+
+
+@pytest.fixture(scope="session")
+def small_lib():
+    lib = FragmentLibrary()
+    lib.add_from_smiles("苯", "c1ccccc1")
+    lib.add_from_smiles("吡啶", "c1ccncc1")
+    lib.add_from_smiles("噻吩", "c1ccsc1")
+    return lib
+
+
+def _cfg(lib: FragmentLibrary, *, layers: int = 1, workers: int = 1, **kwargs) -> AssemblyConfig:
+    ids = lib.ids()
+    cfg = AssemblyConfig(
+        core=CoreSpec(core_id="bz", units=[ids[0]]),
+        layers=layers,
+        fragment_ids=ids,
+        n_workers=workers,
+        chunk_size=16,
+    )
+    for key, value in kwargs.items():
+        if key == "assess":
+            for k2, v2 in value.items():
+                setattr(cfg.assess, k2, v2)
+        else:
+            setattr(cfg, key, value)
+    return cfg
+
+
+def _product_keys(db: Database) -> set[str]:
+    return {r.inchi_key for r in db.iter_products(kind=Kind.PRODUCT.value)}
+
+
+def test_run_layers1_basic(small_lib, tmp_path):
+    db = Database(tmp_path / "a.db")
+    try:
+        result = run_assembly(db, small_lib, _cfg(small_lib, layers=1, workers=1))
+        assert result.ok, result.error
+        st = result.stats
+        # 3 片段：臂层 1 共 6 个状态（苯1 + 吡啶3 + 噻吩2）
+        assert st["phase_l"]["1"] == 6
+        # 左右臂对称去重后 C(6+1,2)=21 个唯一产物
+        assert st["final_products"] == 21
+        assert st["assessed"] == 21
+        assert st["rejected"] == 0
+        assert st["splice_fail"] == 0
+        assert st["inserted"]["core"] == 1
+        assert st["inserted"]["arm"] == 6
+        assert st["inserted"]["product"] == 21
+
+        products = list(db.iter_products(kind=Kind.PRODUCT.value))
+        assert len(products) == 21
+        assert all(p.kind == Kind.PRODUCT.value for p in products)
+        assert all(p.layer == 1 and p.depth_l == 1 and p.depth_r == 1 for p in products)
+        assert all(p.assessment is not None for p in products)
+        assert all(p.status in ("pass", "warn") for p in products)
+        assert all(len(p.atom_sources) == p.n_atoms for p in products)
+        assert all(len(p.open_sites) == 0 for p in products)
+        # 每个产物装配链都是 core -> arm -> product（共 2 次拼接）
+        core_id = small_lib.ids()[0]
+        for p in products:
+            assert core_id in {s.fragment_id for s in p.atom_sources}
+            assert len(db.get_ancestors(int(p.product_id))) + 1 == 3
+        # 运行记录
+        runs = db.list_runs()
+        assert len(runs) == 1 and runs[0]["status"] == "completed"
+        assert runs[0]["stats"]["final_products"] == 21
+        assert result.final_product_ids
+    finally:
+        db.close()
+
+
+def test_provenance_of_assembly_product(small_lib, tmp_path):
+    db = Database(tmp_path / "p.db")
+    try:
+        result = run_assembly(db, small_lib, _cfg(small_lib, layers=1, workers=1))
+        assert result.ok
+        pid = int(result.final_product_ids[0])
+        report = provenance.verify_provenance(db, small_lib, pid)
+        assert report["ok"], report["errors"]
+        replay = provenance.replay_product(db, small_lib, pid)
+        assert replay.ok, replay.error
+        rec = db.get_product(pid)
+        assert replay.final_inchi_key == rec.inchi_key
+        chain = db.get_ancestors(pid) + [rec]
+        assert [n.kind for n in chain] == [Kind.CORE.value, Kind.ARM.value, Kind.PRODUCT.value]
+        assert chain[0].product_id == rec.parent_id or chain[-2].product_id == rec.parent_id
+        # 追溯文本
+        text = provenance.format_lineage(db, pid, small_lib)
+        assert "装配链" in text and "片段原子来源统计" in text
+        # 每个产物原子都能追溯到一个已注册片段
+        for i, src in enumerate(rec.atom_sources):
+            assert db.get_fragment(src.fragment_id) is not None
+    finally:
+        db.close()
+
+
+def test_parallel_deterministic(small_lib, tmp_path):
+    db1 = Database(tmp_path / "w1.db")
+    db2 = Database(tmp_path / "w2.db")
+    try:
+        r1 = run_assembly(db1, small_lib, _cfg(small_lib, layers=1, workers=1))
+        r2 = run_assembly(db2, small_lib, _cfg(small_lib, layers=1, workers=2))
+        assert r1.ok and r2.ok
+        assert _product_keys(db1) == _product_keys(db2)
+        assert r1.stats["final_products"] == r2.stats["final_products"]
+        # 并行路径确实启用（n_workers=2）
+        assert r2.stats["n_workers"] == 2
+    finally:
+        db1.close()
+        db2.close()
+
+
+def test_rerun_dedupes_against_db(small_lib, tmp_path):
+    db = Database(tmp_path / "d.db")
+    try:
+        r1 = run_assembly(db, small_lib, _cfg(small_lib, layers=1, workers=1))
+        assert r1.ok
+        n1 = r1.stats["final_products"]
+        r2 = run_assembly(db, small_lib, _cfg(small_lib, layers=1, workers=1))
+        assert r2.ok
+        assert r2.stats["final_products"] == 0
+        assert r2.stats["dedupe_db"] == n1
+        assert r2.stats["inserted"]["product"] == 0
+        # 去重在评估/入库之前完成，因此不会产生 duplicate-insert 计数
+        assert r2.stats["duplicates"]["product"] == 0
+        assert len(list(db.iter_products(kind=Kind.PRODUCT.value))) == n1
+    finally:
+        db.close()
+
+
+def test_layers_zero_core_is_product(small_lib, tmp_path):
+    db = Database(tmp_path / "z.db")
+    try:
+        cfg = _cfg(small_lib, layers=0, workers=1)
+        r = run_assembly(db, small_lib, cfg)
+        assert r.ok, r.error
+        assert r.stats["final_products"] == 1
+        products = list(db.iter_products(kind=Kind.PRODUCT.value))
+        assert len(products) == 1
+        core = db.get_product_by_inchi_key(products[0].inchi_key, kind=None)
+        assert core is not None
+        # identity 产物：parent 是 core，分子与 core 相同
+        parent = db.get_product(int(products[0].parent_id))
+        assert parent is not None and parent.kind == Kind.CORE.value
+        assert parent.inchi_key == products[0].inchi_key
+        report = provenance.verify_provenance(db, small_lib, int(products[0].product_id))
+        assert report["ok"], report["errors"]
+        # 再次运行只做去重
+        r2 = run_assembly(db, small_lib, _cfg(small_lib, layers=0, workers=1))
+        assert r2.ok and r2.stats["final_products"] == 0
+        assert r2.stats["dedupe_db"] == 1
+    finally:
+        db.close()
+
+
+def test_two_unit_core(small_lib, tmp_path):
+    ids = small_lib.ids()
+    cfg = AssemblyConfig(
+        core=CoreSpec(core_id="dual", units=[ids[1], ids[2]], joins=[(0, 0)]),
+        layers=1,
+        fragment_ids=ids,
+        n_workers=1,
+        chunk_size=16,
+    )
+    db = Database(tmp_path / "c2.db")
+    try:
+        r = run_assembly(db, small_lib, cfg)
+        assert r.ok, r.error
+        seeds = [rec for rec in db.iter_products(kind=Kind.CORE.value)]
+        assert len(seeds) == 1
+        seed = seeds[0]
+        assert seed.seed_fragment_ids == [ids[1], ids[2]]
+        seed_data = json.loads(seed.seed_json)
+        assert seed_data["units"] == [ids[1], ids[2]]
+        assert seed_data["joins"] == [[0, 0]]
+        assert seed_data["join_junction"]["bond_length"] == pytest.approx(1.54, abs=0.05)
+        # 双片段核心产物可回放
+        assert r.final_product_ids
+        report = provenance.verify_provenance(db, small_lib, int(r.final_product_ids[0]))
+        assert report["ok"], report["errors"]
+    finally:
+        db.close()
+
+
+def test_max_products_cap(small_lib, tmp_path):
+    db = Database(tmp_path / "cap.db")
+    try:
+        cfg = _cfg(small_lib, layers=1, workers=1, max_products=5)
+        r = run_assembly(db, small_lib, cfg)
+        assert r.ok
+        assert r.stats["final_products"] == 5
+        assert r.stats["truncated"] is True
+        assert len(list(db.iter_products(kind=Kind.PRODUCT.value))) == 5
+    finally:
+        db.close()
+
+
+def test_force_reject_via_config(small_lib, tmp_path):
+    db = Database(tmp_path / "rej.db")
+    try:
+        cfg = _cfg(small_lib, layers=1, workers=1, assess={"max_severe_clashes": -1})
+        r = run_assembly(db, small_lib, cfg)
+        assert r.ok
+        assert r.stats["rejected"] > 0
+        assert r.stats["inserted"]["product"] == 0
+        assert len(list(db.iter_products(kind=Kind.PRODUCT.value))) == 0
+    finally:
+        db.close()
+
+
+def test_not_enough_inner_sites(tmp_path):
+    """全部片段只有 1 个位点时无法做 2 层扩张，应给出清晰错误。"""
+    lib = FragmentLibrary()
+    mol = __import__("rdkit").Chem.AddHs(__import__("rdkit").Chem.MolFromSmiles("c1ccccc1"))
+    from rdkit.Chem import AllChem
+
+    AllChem.EmbedMolecule(mol, randomSeed=11)
+    lib.add_from_smiles("苯", "c1ccccc1")  # 正常核心（6 个位点）
+    one = lib.add(
+        "苯-单位点", mol, fragment_id="benzene-mono", explicit_sites=[(0, 6)]
+    )
+    db = Database(tmp_path / "bad.db")
+    try:
+        cfg = AssemblyConfig(
+            core=CoreSpec(core_id="bz", units=[lib.ids()[0]]),
+            layers=2,
+            fragment_ids=[one.fragment_id],  # 只有单点片段 → 无法作为内层
+        )
+        r = run_assembly(db, lib, cfg)
+        assert not r.ok
+        assert "内层" in r.error
+    finally:
+        db.close()
+
+
+def test_growth_strategy_all_enumerates_more(small_lib, tmp_path):
+    """growth_site_strategy='all' 应枚举更多延伸位点（不止最远点）。"""
+    db1 = Database(tmp_path / "far.db")
+    db2 = Database(tmp_path / "all.db")
+    try:
+        cfg_far = _cfg(small_lib, layers=2, workers=1, max_states_per_layer=30)
+        cfg_far.growth_site_strategy = "farthest"
+        r_far = run_assembly(db1, small_lib, cfg_far)
+        cfg_all = _cfg(small_lib, layers=2, workers=1, max_states_per_layer=30)
+        cfg_all.growth_site_strategy = "all"
+        r_all = run_assembly(db2, small_lib, cfg_all)
+        assert r_far.ok and r_all.ok
+        # 臂层 1：farthest 只取每类 1 个延伸点 = 6；
+        # all 枚举全部不同原子上的延伸位点 = 5(苯)+12(吡啶 3 类×4)+6(噻吩 2 类×3) = 23
+        assert r_far.stats["phase_l"]["1"] == 6
+        assert r_all.stats["phase_l"]["1"] == 23
+        assert r_all.stats["phase_l"]["1"] > r_far.stats["phase_l"]["1"]
+    finally:
+        db1.close()
+        db2.close()
+
+
+def test_assess_intermediates(small_lib, tmp_path):
+    db = Database(tmp_path / "ai.db")
+    try:
+        cfg = _cfg(small_lib, layers=1, workers=1)
+        cfg.assess_intermediates = True
+        r = run_assembly(db, small_lib, cfg)
+        assert r.ok
+        # 6 个 arm 中间态也被评估
+        assert r.stats["assessed"] == 21 + 6
+        arms = list(db.iter_products(kind=Kind.ARM.value))
+        assert len(arms) == 6
+        assert all(a.assessment is not None for a in arms)
+        assert all(a.status in ("pass", "warn", "reject") for a in arms)
+    finally:
+        db.close()
+
+
+def test_store_intermediates_false_is_rejected(small_lib, tmp_path):
+    db = Database(tmp_path / "si.db")
+    try:
+        cfg = _cfg(small_lib, layers=1, workers=1)
+        cfg.store_intermediates = False
+        r = run_assembly(db, small_lib, cfg)
+        assert not r.ok
+        assert "store_intermediates" in r.error
+    finally:
+        db.close()
+
+
+def test_terminal_monotopic_fragment(tmp_path):
+    """最外层允许只有 1 个位点的端基片段。"""
+    lib = FragmentLibrary()
+    mol = __import__("rdkit").Chem.AddHs(__import__("rdkit").Chem.MolFromSmiles("c1ccccc1"))
+    from rdkit.Chem import AllChem
+
+    AllChem.EmbedMolecule(mol, randomSeed=13)
+    lib.add_from_smiles("苯", "c1ccccc1")  # 核心
+    mono = lib.add("苯基单点", mol, fragment_id="phenyl-mono", explicit_sites=[(0, 6)])
+    db = Database(tmp_path / "mono.db")
+    try:
+        cfg = AssemblyConfig(
+            core=CoreSpec(core_id="bz", units=[lib.ids()[0]]),
+            layers=1,
+            fragment_ids=[mono.fragment_id],
+            n_workers=1,
+            chunk_size=16,
+        )
+        r = run_assembly(db, lib, cfg)
+        assert r.ok, r.error
+        assert r.stats["final_products"] >= 1
+        products = list(db.iter_products(kind=Kind.PRODUCT.value))
+        assert len(products) >= 1
+        for p in products:
+            assert mono.fragment_id in {s.fragment_id for s in p.atom_sources}
+    finally:
+        db.close()
+
+
+def test_config_json_ignores_removed_fields(tmp_path):
+    """旧 JSON 中已删除字段（allow_multisite_atom/seed/site）应被忽略而不是报错。"""
+    from molassembly.config import assembly_config_from_dict
+
+    cfg = assembly_config_from_dict({
+        "core": {"units": ["x"]},
+        "layers": 1,
+        "allow_multisite_atom": True,
+        "seed": 123,
+        "site": {"elements": ["C"]},
+        "assess": {"relax": False},
+    })
+    assert cfg.layers == 1
+    assert not hasattr(cfg, "allow_multisite_atom")

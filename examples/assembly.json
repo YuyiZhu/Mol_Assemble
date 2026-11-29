@@ -1,0 +1,20 @@
+{
+  "core": {
+    "core_id": "demo-core",
+    "units": [
+      "frag-5904d865"
+    ]
+  },
+  "layers": 2,
+  "fragment_ids": [
+    "frag-5904d865",
+    "frag-4eeeb91f",
+    "frag-6fc03e72",
+    "frag-3b858c28"
+  ],
+  "n_workers": 0,
+  "chunk_size": 32,
+  "assess": {
+    "relax": false
+  }
+}

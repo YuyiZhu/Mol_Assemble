@@ -19,6 +19,7 @@ runs/
 benchmarks/
 
 # Local scratch
+.scratch/
 *.tmp
 *.log
 
