@@ -255,29 +255,41 @@ def utcnow_str() -> str:
 
 
 def _json_num(v: Any) -> Any:
-    """numpy 标量 / 非 JSON 数值兜底转换。"""
-    try:
-        import numbers
+    """numpy 标量 / 非 JSON 数值兜底转换（常见原生类型走快路径）。"""
+    t = type(v)
+    if t is float or t is str or t is bool or v is None:
+        return v
+    if t is int:
+        return float(v)  # 保持历史语义：数值统一 float
+    import numbers
 
-        if isinstance(v, numbers.Real) and not isinstance(v, bool):
-            return float(v)
-        if isinstance(v, numbers.Integral) and not isinstance(v, bool):
-            return int(v)
-    except Exception:  # pragma: no cover - 极端兜底
-        pass
+    if isinstance(v, numbers.Real) and not isinstance(v, bool):
+        return float(v)
+    if isinstance(v, numbers.Integral):
+        return int(v)
     return v
 
 
 def _json_safe(obj: Any) -> Any:
-    """递归把 details 转为 JSON 安全结构。"""
+    """递归把 details 转为 JSON 安全结构（原生类型快路径，避免 isinstance 链开销）。"""
+    t = type(obj)
+    if t is str or t is int or t is float or t is bool or obj is None:
+        return obj
+    if t is list:
+        return [_json_safe(v) for v in obj]
+    if t is dict:
+        return {
+            (k if type(k) is str else str(k)): _json_safe(v) for k, v in obj.items()
+        }
+    if t is tuple or t is set:
+        return [_json_safe(v) for v in obj]
+    # 慢路径：numpy 标量 / 其它 Mapping / 自定义对象
     if isinstance(obj, dict):
         return {str(k): _json_safe(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple, set)):
         return [_json_safe(v) for v in obj]
-    if isinstance(obj, (str, bool)) or obj is None:
-        return obj
     num = _json_num(obj)
-    if isinstance(num, (int, float)):
+    if type(num) in (int, float):
         return num
     return str(obj)
 

@@ -40,9 +40,8 @@ class SpliceConfig:
     target_bond_length: float = 1.54     # 新键目标键长（Å）
     bond_type: int = 1                   # 新键键级
     sanitize: bool = True
-    remove_h: bool = True
-    # 反向平行向量旋转时选轴策略：proper_rotation 修复旧原型 -I 镜像 bug
-    rigid_align: bool = True
+    # 新键轴二面角采样数（0/1 = 不优化）；采样择优可显著降低拼接初始位阻
+    torsion_samples: int = 24
 
 
 # --------------------------------------------------------------------------- #
@@ -130,21 +129,18 @@ class AssemblyConfig:
     fragment_ids: list[str] | None = None   # 参与组合的片段；None = 库中全部
     min_inner_sites: int = 2             # 内层片段至少需要的潜在位点数量
     allow_terminal_monotopic: bool = True   # 最外层允许只有 1 个位点的片段
-    growth_site_strategy: str = "farthest"  # farthest | first | all
-    allow_multisite_atom: bool = False   # 同一原子上多个 H 是否都算独立位点
+    growth_site_strategy: str = "farthest"  # farthest(拓扑最远) | first | all
     max_products: int | None = None      # 最终产物数量上限（达到即停止）
     max_states_per_layer: int | None = None  # 每层中间态上限（防爆炸）
     dedupe_against_db: bool = True       # 最终产物与 DB 已有分子去重
     assess_intermediates: bool = False   # 是否评估中间态（默认只评估最终产物）
     store_rejected: bool = False         # 是否把 reject 产物也写入 DB
-    store_intermediates: bool = True     # 是否把中间态写入 DB（可追溯/回放需要）
+    store_intermediates: bool = True     # 必须为 True（回放/追溯依赖中间态入库）
     n_workers: int = 0                   # 0 = 自动（min(8, cpu)）
     chunk_size: int = 64                 # 每批并行任务 chunk
     run_id: str = ""                     # 空 = 自动生成
-    seed: int = 0                        # 3D embedding 随机种子等
     assess: AssessConfig = field(default_factory=AssessConfig)
     splice: SpliceConfig = field(default_factory=SpliceConfig)
-    site: SiteConfig = field(default_factory=SiteConfig)
 
 
 # --------------------------------------------------------------------------- #
@@ -200,16 +196,15 @@ def core_spec_from_dict(data: dict[str, Any] | None) -> CoreSpec:
 def assembly_config_from_dict(data: dict[str, Any]) -> AssemblyConfig:
     cfg = AssemblyConfig()
     for k in ("layers", "min_inner_sites", "allow_terminal_monotopic",
-              "growth_site_strategy", "allow_multisite_atom", "max_products",
+              "growth_site_strategy", "max_products",
               "max_states_per_layer", "dedupe_against_db", "assess_intermediates",
               "store_rejected", "store_intermediates", "n_workers", "chunk_size",
-              "run_id", "seed", "fragment_ids"):
+              "run_id", "fragment_ids"):
         if k in data:
             setattr(cfg, k, data[k])
     cfg.core = core_spec_from_dict(data.get("core"))
     cfg.assess = assess_config_from_dict(data.get("assess"))
     cfg.splice = splice_config_from_dict(data.get("splice"))
-    cfg.site = site_config_from_dict(data.get("site"))
     if cfg.fragment_ids is not None:
         cfg.fragment_ids = [str(x) for x in cfg.fragment_ids]
     return cfg
