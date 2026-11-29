@@ -161,8 +161,11 @@ class Database:
 
 SQLite 要求：
 - `PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=30000`
-- 表：`schema_version`（或 `PRAGMA user_version`）、`runs`, `fragments`, `products`；`products.inchi_key` **UNIQUE** 索引；
-  常用查询列建索引：`kind`, `layer`, `status`, `parent_id`, `fragment_id`, `score_total`, `formula`。
+- 表：`schema_version`（或 `PRAGMA user_version`）、`runs`, `fragments`, `products`；
+  去重语义：**只有 `kind='product'` 的最终产物做全局 InChIKey 唯一去重**，用部分唯一索引
+  `CREATE UNIQUE INDEX ux_products_final_inchi ON products(inchi_key) WHERE kind='product';`
+  （core/arm 中间态允许跨 run 重复，供装配树回放）。常用查询列建索引：`kind`, `layer`, `status`, `parent_id`,
+  `fragment_id`, `score_total`, `formula`。
 - `products` 列至少：`product_id INTEGER PRIMARY KEY AUTOINCREMENT, run_id, kind, layer, depth_l, depth_r, parent_id,
   fragment_id, seed_fragment_ids_json, smiles, inchi_key UNIQUE, molblock, formula, n_atoms, n_heavy_atoms,
   exact_mass, mw, bond_type, site_parent_atom, site_parent_h, site_fragment_atom, site_fragment_h, side,
@@ -187,3 +190,31 @@ SQLite 要求：
 2. 只写自己任务卡里的文件；完成后 `python3 -m pytest tests/<自己的测试> -q` 全绿。
 3. 用 `send_message` 给 `lead` 发一条**自包含**完成汇报：实现了什么、测试命令与结果、已知限制/风险、需要 Lead 注意的接口假设。
 4. 若被阻塞 >15 分钟，立刻消息 Lead，不要空转。
+
+## 8. 集成后最终裁定（v0.2.0，Lead 维护）
+
+以下为契约实现过程中经集成测试确认/修改的最终语义（与上文冲突处以本节为准）：
+
+1. **运行内去重键**：中间态 = `(InChIKey, 开放位点签名)`；最终产物 seal 后 `open_sites=[]` → 等价纯 InChIKey。
+   原因：同一中间态分子可能从片段不同剩余位点继续延伸（如苯环邻/间/对位），纯 InChIKey 会丢分支。
+2. **`growth_site_strategy="farthest"`** = **拓扑距离（BFS 键数）最远 + 对称序/原子索引确定性打破**，
+   不再使用 3D 距离。原因：3D 距离在环上近似并列时会受构象/浮点误差影响，导致结果依赖片段构象、不可复现。
+3. **`store_intermediates` 必须为 True**（`layers>0` 时）：装配树 `parent_id` 与回放依赖真实中间态节点；
+   置 False 会抛清晰 ValueError。`layers=0` 无中间态，不受限。
+4. **`assess_intermediates=True`** 时 arm 节点也并行评估并入库（status 为 pass/warn/reject，reject 也入库，
+   `store_rejected` 只作用于最终产物）。
+5. **配置字段最终集合**：
+   - `AssemblyConfig`: `core, layers, fragment_ids, min_inner_sites, allow_terminal_monotopic,
+     growth_site_strategy, max_products, max_states_per_layer, dedupe_against_db, assess_intermediates,
+     store_rejected, store_intermediates, n_workers, chunk_size, run_id, assess, splice`
+   - `SpliceConfig`: `target_bond_length, bond_type, sanitize, torsion_samples`
+   - 已删除死字段：`allow_multisite_atom`（同一原子只接一个片段，线性链模型）、`seed`/`site`（属 FragmentLibrary）、
+     `remove_h`（必删位点 H）、`rigid_align`（修复实现固定 proper rotation）。旧 JSON 中这些键被静默忽略。
+6. **`provenance.export_sdf_records(records, path)`** 提供任意记录列表导出（`trace --sdf` 单条导出用），
+   `export_sdf` 是其在 DB 查询结果上的包装。
+7. **`layers=0`**：核心本身作为最终产物，额外写一个 `parent=core` 的 identity 产物节点（分子不变），
+   参与 DB 去重、评估与回放校验（replay 对 identity 节点只校验分子身份与原子来源）。
+8. **并行执行器**：Linux 优先 `fork` 进程池，无 fork 平台自动退回默认上下文；worker 内缓存 parent mol / fragment mol。
+9. **性能事实（16 核、RDKit 2025.09.6、layers=2、4 片段、2078 产物）**：splice 1.79 ms/op、assess 6.24 ms/op；
+   1/2/4/8 workers = 27.5/13.8/7.9/5.2 s，8 workers 加速比 5.27×；DB 写入仅占墙钟 ~8%。
+   详见 `docs/04_benchmark_data.md`。
