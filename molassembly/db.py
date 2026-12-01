@@ -317,6 +317,8 @@ _SCHEMA_SQL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_products_score_total ON products (score_total)",
     "CREATE INDEX IF NOT EXISTS idx_products_formula ON products (formula)",
     "CREATE INDEX IF NOT EXISTS idx_products_run_id ON products (run_id)",
+    # 极少数无法生成 InChIKey 的结构用 canonical SMILES 作为跨 run 去重兜底
+    "CREATE INDEX IF NOT EXISTS idx_products_smiles ON products (smiles)",
     "CREATE INDEX IF NOT EXISTS idx_fragments_inchi_key ON fragments (inchi_key)",
 )
 
@@ -982,6 +984,40 @@ class Database:
                 str(row[0])
                 for row in conn.execute(sql, [*chunk, *kind_params]).fetchall()
                 if row[0] is not None
+            )
+        return found
+
+    def existing_smiles(
+        self, smiles_keys: Iterable[str], *, kind: str | Kind | None = _FINAL_KIND
+    ) -> set[str]:
+        """批量判断哪些 canonical SMILES 已存在（分块 IN 查询，默认只看最终产物）。
+
+        用途：极少数结构无法生成 InChIKey（如特殊价态/金属配合物导致 InChI 失败）时，
+        用 canonical SMILES 作为跨 run 去重的兜底标识。空字符串被忽略；
+        ``kind=None`` 表示不限 kind。
+        """
+        unique_keys = [key for key in dict.fromkeys(str(k) for k in smiles_keys) if key]
+        if not unique_keys:
+            return set()
+        conn = self._c()
+        found: set[str] = set()
+        kind_clause = ""
+        kind_params: list[Any] = []
+        if kind is not None:
+            kind_clause = " AND kind = ?"
+            kind_params = [_enum_value(kind)]
+        chunk_size = max(1, int(_IN_CHUNK_SIZE))
+        for start in range(0, len(unique_keys), chunk_size):
+            chunk = unique_keys[start : start + chunk_size]
+            placeholders = ", ".join("?" for _ in chunk)
+            sql = (
+                f"SELECT smiles FROM products WHERE smiles IN ({placeholders})"
+                + kind_clause
+            )
+            found.update(
+                str(row[0])
+                for row in conn.execute(sql, [*chunk, *kind_params]).fetchall()
+                if row[0]
             )
         return found
 

@@ -1027,3 +1027,28 @@ def test_db_module_has_no_print_or_chem_dependency() -> None:
             assert root not in {"rdkit", "numpy"}, f"db.py 不应依赖 {module}"
             if node.level:  # 包内相对 import 仅允许 models/config
                 assert module in {"models", "config"}, f"db.py 不应 import 项目内其它模块: {module}"
+
+
+# --------------------------------------------------------------------------- #
+# InChI 失败兜底：canonical SMILES 批量查重
+# --------------------------------------------------------------------------- #
+def test_existing_smiles_fallback(db):
+    """InChIKey 为空（InChI 失败）的结构可用 canonical SMILES 做跨 run 去重。"""
+    assert db.existing_smiles(["CCO", "c1ccccc1"]) == set()
+
+    no_inchi = make_product("", formula="C2H6O")
+    no_inchi.smiles = "CCO"
+    no_inchi.inchi_key = ""
+    pid = db.insert_product(no_inchi)
+    assert pid is not None
+    # 空 inchi_key 允许多条（SQL NULL，不参与唯一索引）
+    dup = make_product("", formula="C2H6O")
+    dup.smiles = "CCO"
+    dup.inchi_key = ""
+    assert db.insert_product(dup) is not None
+
+    assert db.existing_smiles(["CCO", "CCC"]) == {"CCO"}
+    assert db.existing_smiles(["CCO"], kind=None) == {"CCO"}
+    assert db.existing_smiles(["CCO"], kind=Kind.ARM.value) == set()
+    assert db.existing_smiles([]) == set()
+    assert db.existing_smiles(["", ""]) == set()

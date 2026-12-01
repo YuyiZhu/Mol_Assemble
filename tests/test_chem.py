@@ -261,3 +261,28 @@ def test_mol_properties_ignores_atom_map_numbers(mol_from_smiles):
     assert mapped_props["smiles"] == clean["smiles"]
     assert mapped_props["inchi_key"] == clean["inchi_key"]
     assert ":" not in mapped_props["smiles"]
+
+
+def test_identity_is_3d_conformer_independent(mol_from_smiles):
+    """身份（InChIKey/SMILES）不能随 3D 构象变化：未指定的手性中心不得被 InChI 从坐标推断。"""
+    from rdkit.Chem import AllChem
+
+    mol_2d = Chem.MolFromSmiles("CC(N)C(=O)O")  # 未指定手性
+    mol_3d = Chem.AddHs(Chem.Mol(mol_2d))
+    AllChem.EmbedMolecule(mol_3d, randomSeed=42)
+    props_2d = chem.mol_properties(mol_2d)
+    props_3d = chem.mol_properties(mol_3d)
+    assert props_3d["inchi_key"] == props_2d["inchi_key"]
+    assert props_3d["inchi_key"] == "QNAYBMKLOCPYGJ-UHFFFAOYSA-N"
+    # 显式手性仍必须保留
+    chiral = mol_from_smiles("C[C@H](N)C(=O)O")
+    assert chem.mol_properties(chiral)["inchi_key"] == "QNAYBMKLOCPYGJ-REOHCLBHSA-N"
+
+
+def test_identity_after_ensure_3d_matches_2d(mol_from_smiles):
+    """ensure_3d 之后 identity.inchi_key 仍应与 2D SMILES 身份一致（未被 3D 推断污染）。"""
+    mol = Chem.MolFromSmiles("CC(N)C(=O)O")
+    mol3d = chem.ensure_3d(Chem.Mol(mol))
+    from molassembly import identity
+
+    assert identity.inchi_key(mol3d) == identity.inchi_key(mol)

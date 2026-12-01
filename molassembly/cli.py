@@ -75,6 +75,27 @@ def _table(rows: list[list[str]], headers: Sequence[str]) -> str:
     return "\n".join(lines)
 
 
+def _input_mol(args: argparse.Namespace):
+    """从 CLI 的 --smiles / --mol / --molblock 参数构造分子（2D 输入自动 3D 化）。
+
+    ``--molblock`` 接受“包含 molblock 的文件路径”，便于直接喂 RDKit 导出的结构块。
+    """
+    from rdkit import Chem
+
+    from . import chem
+
+    if getattr(args, "smiles", None):
+        mol = Chem.MolFromSmiles(args.smiles)
+        if mol is None:
+            raise SystemExit(f"无法解析 SMILES：{args.smiles}")
+        return chem.ensure_3d(mol)
+    if getattr(args, "mol", None):
+        return chem.load_mol(args.mol)
+    if getattr(args, "molblock", None):
+        return chem.load_molblock(Path(args.molblock).read_text(encoding="utf-8"))
+    raise SystemExit("需要 --smiles / --mol / --molblock 之一")
+
+
 def _progress_printer(enabled: bool):
     def printer(payload: dict) -> None:
         if not enabled:
@@ -110,6 +131,7 @@ def _progress_printer(enabled: bool):
 # 命令实现
 # --------------------------------------------------------------------------- #
 def cmd_init_db(args: argparse.Namespace) -> int:
+    """初始化数据库文件与 schema（可重复执行，幂等）。"""
     with _open_db(args.db) as db:
         stats = db.stats()
     print(f"数据库已就绪：{args.db}")
@@ -118,6 +140,7 @@ def cmd_init_db(args: argparse.Namespace) -> int:
 
 
 def cmd_fragments_import(args: argparse.Namespace) -> int:
+    """从 fragments.json 或 .mol 目录导入片段到数据库（自动补 3D/位点）。"""
     if args.json:
         lib = FragmentLibrary.from_json(args.json)
     elif args.dir:
@@ -141,6 +164,7 @@ def cmd_fragments_import(args: argparse.Namespace) -> int:
 
 
 def cmd_fragments_build(args: argparse.Namespace) -> int:
+    """从 SMILES 构建单个片段并写入数据库（可指定显式位点）。"""
     lib = FragmentLibrary()
     explicit = None
     if args.explicit_sites:
@@ -160,6 +184,7 @@ def cmd_fragments_build(args: argparse.Namespace) -> int:
 
 
 def cmd_fragments_list(args: argparse.Namespace) -> int:
+    """列出数据库中的片段库（表格或 JSON）。"""
     db = _open_db(args.db)
     try:
         frags = db.list_fragments(limit=None)
@@ -185,6 +210,7 @@ def cmd_fragments_list(args: argparse.Namespace) -> int:
 
 
 def cmd_fragments_show(args: argparse.Namespace) -> int:
+    """查看单个片段的详细信息与位点列表。"""
     db = _open_db(args.db)
     try:
         frag = db.get_fragment(args.id)
@@ -222,6 +248,7 @@ def cmd_fragments_show(args: argparse.Namespace) -> int:
 
 
 def cmd_fragments_delete(args: argparse.Namespace) -> int:
+    """按 fragment_id 删除数据库中的片段。"""
     db = _open_db(args.db)
     try:
         ok = db.delete_fragment(args.id)
@@ -229,6 +256,102 @@ def cmd_fragments_delete(args: argparse.Namespace) -> int:
         db.close()
     print("已删除" if ok else "未找到该片段")
     return 0 if ok else 1
+
+
+def cmd_fragments_export(args: argparse.Namespace) -> int:
+    """把数据库中的片段注册表导出回 fragments.json（import 的反向操作）。"""
+    db = _open_db(args.db, create=False)
+    try:
+        library = _library_from_db(db)
+    finally:
+        db.close()
+    if not len(library):
+        print(f"错误：数据库中没有片段：{args.db}", file=sys.stderr)
+        return 1
+    if args.ids:
+        wanted = {x.strip() for x in args.ids.split(",") if x.strip()}
+        missing = wanted - set(library.ids())
+        if missing:
+            print(f"错误：片段不存在：{sorted(missing)}", file=sys.stderr)
+            return 1
+        library = type(library)([library.get(fid) for fid in wanted])  # type: ignore[arg-type]
+    library.save_json(args.out)
+    print(f"已导出 {len(library)} 个片段 -> {args.out}")
+    return 0
+
+
+def cmd_fragments_validate(args: argparse.Namespace) -> int:
+    """校验数据库中的片段能否用于组合（组分/3D/位点数量/核心与端基可用性）。"""
+    from rdkit import Chem
+
+    from . import chem
+
+    db = _open_db(args.db, create=False)
+    try:
+        library = _library_from_db(db)
+    finally:
+        db.close()
+    if not len(library):
+        print(f"错误：数据库中没有片段：{args.db}", file=sys.stderr)
+        return 1
+
+    rows: list[list[str]] = []
+    payload: list[dict] = []
+    invalid = 0
+    for frag in library:
+        warnings: list[str] = []
+        try:
+            mol = chem.load_molblock(frag.molblock)
+            n_components = len(Chem.GetMolFrags(mol))
+            has_3d = chem.has_3d_conformer(mol)
+        except Exception as exc:  # noqa: BLE001
+            rows.append([frag.fragment_id, frag.name, "解析失败", "-", "-", "-", "-", "-", "-", str(exc)[:40]])
+            payload.append({"fragment_id": frag.fragment_id, "name": frag.name, "valid": False,
+                            "errors": [f"molblock 解析失败: {exc}"]})
+            invalid += 1
+            continue
+        n_sites = len(frag.sites)
+        n_classes = len(chem.unique_site_classes(frag.sites)) if frag.sites else 0
+        core_ok = n_sites >= 2
+        inner_ok = n_sites >= 2
+        terminal_ok = n_sites >= 1
+        if n_components != 1:
+            warnings.append("多组分/盐")
+        if not has_3d:
+            warnings.append("无3D")
+        if n_sites == 0:
+            warnings.append("无X-H位点→不可用")
+        if not core_ok:
+            warnings.append("不能作核心")
+        elif not terminal_ok:
+            warnings.append("不能作端基")
+        is_valid = n_sites >= 1 and n_components == 1
+        if not is_valid:
+            invalid += 1
+        rows.append([
+            frag.fragment_id, frag.name, frag.smiles[:28], str(n_sites), str(n_classes),
+            str(n_components), "是" if has_3d else "否",
+            "是" if core_ok else "否", "是" if inner_ok else "否", "是" if terminal_ok else "否",
+            ",".join(warnings) or "OK",
+        ])
+        payload.append({
+            "fragment_id": frag.fragment_id, "name": frag.name, "smiles": frag.smiles,
+            "n_sites": n_sites, "n_site_classes": n_classes, "n_components": n_components,
+            "has_3d": has_3d, "usable_as_core": core_ok, "usable_as_inner": inner_ok,
+            "usable_as_terminal": terminal_ok, "valid": is_valid, "warnings": warnings,
+        })
+
+    if args.json:
+        _print_json({"n_fragments": len(library), "n_invalid": invalid, "fragments": payload})
+    else:
+        print(f"片段校验：共 {len(library)} 个，问题片段 {invalid} 个")
+        print(_table(rows, [
+            "fragment_id", "name", "smiles", "sites", "classes", "components",
+            "3D", "core", "inner", "terminal", "说明",
+        ]))
+    if args.strict and invalid:
+        return 1
+    return 0
 
 
 def _config_from_args(args: argparse.Namespace, library: FragmentLibrary) -> AssemblyConfig:
@@ -267,6 +390,7 @@ def _config_from_args(args: argparse.Namespace, library: FragmentLibrary) -> Ass
 
 
 def cmd_assembly_run(args: argparse.Namespace) -> int:
+    """执行 core 逐层组合（加载片段库/配置，调用并行组合引擎）。"""
     db = _open_db(args.db)
     try:
         library = _load_library(args, db)
@@ -285,6 +409,7 @@ def cmd_assembly_run(args: argparse.Namespace) -> int:
 
 
 def cmd_products_list(args: argparse.Namespace) -> int:
+    """按 kind/layer/status/分数等条件查询产物（分页/排序）。"""
     db = _open_db(args.db)
     try:
         filters: dict[str, Any] = {}
@@ -332,6 +457,7 @@ def cmd_products_list(args: argparse.Namespace) -> int:
 
 
 def cmd_products_show(args: argparse.Namespace) -> int:
+    """查看单个产物节点的评估、原子来源与元数据。"""
     db = _open_db(args.db)
     try:
         rec = db.get_product(args.id)
@@ -373,6 +499,7 @@ def cmd_products_show(args: argparse.Namespace) -> int:
 
 
 def cmd_products_update(args: argparse.Namespace) -> int:
+    """更新产物节点的状态（人工复核用）。"""
     db = _open_db(args.db)
     try:
         ok = db.update_product(args.id, status=args.status)
@@ -383,6 +510,7 @@ def cmd_products_update(args: argparse.Namespace) -> int:
 
 
 def cmd_products_delete(args: argparse.Namespace) -> int:
+    """删除产物节点（默认级联删除其后代装配节点）。"""
     db = _open_db(args.db)
     try:
         n = db.delete_product(args.id, cascade=not args.no_cascade)
@@ -393,6 +521,7 @@ def cmd_products_delete(args: argparse.Namespace) -> int:
 
 
 def cmd_trace(args: argparse.Namespace) -> int:
+    """展示装配链/原子来源/后代树，并可回放重建校验与导出单分子 SDF。"""
     from . import provenance
 
     db = _open_db(args.db)
@@ -422,6 +551,7 @@ def cmd_trace(args: argparse.Namespace) -> int:
 
 
 def cmd_export(args: argparse.Namespace) -> int:
+    """将产物导出为 SDF/CSV/JSONL（默认仅最终产物）。"""
     from . import provenance
 
     fmt = args.format.lower()
@@ -451,6 +581,7 @@ def cmd_export(args: argparse.Namespace) -> int:
 
 
 def cmd_stats(args: argparse.Namespace) -> int:
+    """数据库统计（节点/片段/运行/分数分布）与最近运行列表。"""
     db = _open_db(args.db)
     try:
         stats = db.stats()
@@ -479,16 +610,12 @@ def cmd_stats(args: argparse.Namespace) -> int:
 
 
 def cmd_assess(args: argparse.Namespace) -> int:
-    from . import assess, chem
+    from . import assess
     from .config import AssessConfig
 
-    if args.smiles:
-        mol = chem.ensure_3d(__import__("rdkit").Chem.MolFromSmiles(args.smiles))
-    elif args.mol:
-        mol = chem.load_mol(args.mol)
-    elif args.molblock:
-        mol = chem.load_molblock(Path(args.molblock).read_text(encoding="utf-8"))
-    else:
+    try:
+        mol = _input_mol(args)
+    except SystemExit:
         print("错误：需要 --smiles 或 --mol 或 --molblock", file=sys.stderr)
         return 2
     cfg = AssessConfig(relax=args.relax)
@@ -506,13 +633,12 @@ def cmd_assess(args: argparse.Namespace) -> int:
 
 
 def cmd_dedupe(args: argparse.Namespace) -> int:
+    """查询给定分子是否已存在于数据库（去重检查，找到返回 0）。"""
     from . import chem
 
-    if args.smiles:
-        mol = chem.ensure_3d(__import__("rdkit").Chem.MolFromSmiles(args.smiles))
-    elif args.mol:
-        mol = chem.load_mol(args.mol)
-    else:
+    try:
+        mol = _input_mol(args)
+    except SystemExit:
         print("错误：需要 --smiles 或 --mol", file=sys.stderr)
         return 2
     props = chem.mol_properties(mol)
@@ -538,7 +664,72 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
     return 0 if found else 1
 
 
+def cmd_identify(args: argparse.Namespace) -> int:
+    """计算分子的多套唯一标识 / 多种去重语义下的键。"""
+    from . import identity
+
+    try:
+        mol = _input_mol(args)
+    except SystemExit:
+        print("错误：需要 --smiles / --mol / --molblock 之一", file=sys.stderr)
+        return 2
+
+    describe = identity.describe(mol)
+    if args.mode:
+        key = identity.dedupe_key(mol, args.mode)
+        if args.json:
+            _print_json({"mode": args.mode, "key": key, "describe": describe})
+        else:
+            print(key)
+        return 0 if key else 1
+
+    keys = identity.identity_keys(mol)
+    compare_payload: dict[str, Any] | None = None
+    compare_mol = None
+    if args.compare_smiles or args.compare_mol:
+        from . import chem as _chem
+
+        if args.compare_smiles:
+            from rdkit import Chem as _Chem
+
+            cm = _Chem.MolFromSmiles(args.compare_smiles)
+            if cm is None:
+                print(f"错误：无法解析 --compare-smiles：{args.compare_smiles}", file=sys.stderr)
+                return 2
+            compare_mol = _chem.ensure_3d(cm)
+        else:
+            compare_mol = _chem.load_mol(args.compare_mol)
+        compare_payload = {}
+        for mode in identity.DEDUPE_MODES:
+            ka = identity.dedupe_key(mol, mode)
+            kb = identity.dedupe_key(compare_mol, mode)
+            compare_payload[mode] = {"same": bool(ka) and ka == kb, "a": ka, "b": kb}
+
+    if args.json:
+        payload: dict[str, Any] = {"describe": describe, "keys": keys}
+        if compare_payload is not None:
+            payload["compare"] = compare_payload
+        _print_json(payload)
+        return 0
+
+    print("分子描述:")
+    for key, value in describe.items():
+        print(f"  {key:12s} {value}")
+    print("\n多套唯一标识:")
+    for key, value in keys.items():
+        shown = value if len(value) <= 96 else value[:93] + "..."
+        print(f"  {key:26s} {shown}")
+    if compare_payload is not None:
+        print("\n按不同语义判断是否为同一分子:")
+        rows = []
+        for mode, info in compare_payload.items():
+            rows.append([mode, "是" if info["same"] else "否", identity.DEDUPE_MODES[mode]])
+        print(_table(rows, ["mode", "same", "说明"]))
+    return 0
+
+
 def cmd_runs_list(args: argparse.Namespace) -> int:
+    """列出最近组合运行记录。"""
     db = _open_db(args.db)
     try:
         runs = db.list_runs(limit=int(args.limit))
@@ -557,6 +748,7 @@ def cmd_runs_list(args: argparse.Namespace) -> int:
 
 
 def cmd_runs_show(args: argparse.Namespace) -> int:
+    """查看单次运行记录的配置与统计。"""
     db = _open_db(args.db)
     try:
         run = db.get_run(args.run_id)
@@ -698,6 +890,16 @@ def build_parser() -> argparse.ArgumentParser:
     add_db(p_del)
     p_del.add_argument("--id", required=True)
     p_del.set_defaults(func=cmd_fragments_delete)
+    p_export = fsub.add_parser("export", help="把数据库片段注册表导出为 JSON")
+    add_db(p_export)
+    p_export.add_argument("--out", required=True, help="输出 fragments.json 路径")
+    p_export.add_argument("--ids", default=None, help="只导出指定 fragment_id（逗号分隔）")
+    p_export.set_defaults(func=cmd_fragments_export)
+    p_validate = fsub.add_parser("validate", help="校验片段是否可用于组合")
+    add_db(p_validate)
+    p_validate.add_argument("--json", action="store_true")
+    p_validate.add_argument("--strict", action="store_true", help="存在无效片段时返回退出码 1")
+    p_validate.set_defaults(func=cmd_fragments_validate)
 
     # assembly
     p = sub.add_parser("assembly", help="组合运行")
@@ -811,6 +1013,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mol", default=None)
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_dedupe)
+
+    # identify（多套唯一标识）
+    p = sub.add_parser("identify", help="计算分子的多套唯一标识/多语义去重键")
+    p.add_argument("--smiles", default=None)
+    p.add_argument("--mol", default=None)
+    p.add_argument("--molblock", default=None, help="包含 molblock 的文件路径")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--mode", choices=list(__import__("molassembly.identity", fromlist=["DEDUPE_MODES"]).DEDUPE_MODES),
+                   default=None, help="只输出指定语义模式的去重键")
+    p.add_argument("--compare-smiles", default=None, help="与另一个 SMILES 对比各语义是否同一分子")
+    p.add_argument("--compare-mol", default=None, help="与另一个分子文件对比")
+    p.set_defaults(func=cmd_identify)
 
     # demo
     p = sub.add_parser("demo", help="一键端到端演示")

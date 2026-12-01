@@ -156,11 +156,16 @@ def mol_properties(mol: Chem.Mol) -> dict[str, object]:
         mol_no_h = Chem.RemoveHs(mol)
     except Exception:
         mol_no_h = mol
-    # 原子 map 编号只用于导出可视化/溯源，不应进入分子身份（SMILES/InChIKey）
-    if mol_no_h is not None and any(atom.GetAtomMapNum() for atom in mol_no_h.GetAtoms()):
+    # 身份计算必须是"图/立体标签"决定，而不是 3D 坐标决定的：
+    # InChI 会从 3D 坐标推断未显式指定的手性中心，导致同一结构因构象不同得到不同 InChIKey。
+    # 因此计算身份前缀掉构象（SMILES 只依赖手性标签；InChI 只保留显式立体信息）。
+    if mol_no_h is not None:
         mol_no_h = Chem.Mol(mol_no_h)
-        for atom in mol_no_h.GetAtoms():
-            atom.SetAtomMapNum(0)
+        if mol_no_h.GetNumConformers():
+            mol_no_h.RemoveAllConformers()
+        if any(atom.GetAtomMapNum() for atom in mol_no_h.GetAtoms()):
+            for atom in mol_no_h.GetAtoms():
+                atom.SetAtomMapNum(0)
     smiles = Chem.MolToSmiles(mol_no_h) if mol_no_h is not None else ""
     inchi_key = ""
     if mol_no_h is not None:

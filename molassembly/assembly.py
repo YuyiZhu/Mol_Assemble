@@ -885,11 +885,26 @@ def run_assembly(
         # ---------------- 最终产物：跨库去重 → 评估 → 入库 ----------------
         if final_states:
             if config.dedupe_against_db:
-                keys = [s["inchi_key"] for s in final_states if s["inchi_key"]]
-                existing = db.existing_inchi_keys(keys) if hasattr(db, "existing_inchi_keys") else set()
-                if existing:
+                inchi_keys = [s["inchi_key"] for s in final_states if s["inchi_key"]]
+                existing = db.existing_inchi_keys(inchi_keys) if inchi_keys else set()
+                # 兜底：InChIKey 生成失败（空串）的结构用 canonical SMILES 做跨 run 去重
+                smiles_keys = [s["smiles"] for s in final_states if not s["inchi_key"] and s.get("smiles")]
+                existing_smiles = (
+                    db.existing_smiles(smiles_keys) if smiles_keys and hasattr(db, "existing_smiles") else set()
+                )
+                if existing or existing_smiles:
                     before = len(final_states)
-                    final_states = [s for s in final_states if s["inchi_key"] not in existing]
+                    final_states = [
+                        state
+                        for state in final_states
+                        if not (
+                            (state["inchi_key"] and state["inchi_key"] in existing)
+                            or (
+                                not state["inchi_key"]
+                                and state.get("smiles") in existing_smiles
+                            )
+                        )
+                    ]
                     stats["dedupe_db"] += before - len(final_states)
             if config.max_products is not None and len(final_states) > int(config.max_products):
                 final_states = final_states[: int(config.max_products)]

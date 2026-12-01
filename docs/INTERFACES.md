@@ -218,3 +218,24 @@ SQLite 要求：
 9. **性能事实（16 核、RDKit 2025.09.6、layers=2、4 片段、2078 产物）**：splice 1.79 ms/op、assess 6.24 ms/op；
    1/2/4/8 workers = 27.5/13.8/7.9/5.2 s，8 workers 加速比 5.27×；DB 写入仅占墙钟 ~8%。
    详见 `docs/04_benchmark_data.md`。
+
+## 9. v0.2.0 后续增量（Lead 维护）
+
+1. **多语义分子身份模块** `molassembly/identity.py`（新增，9 测试）：
+   - `DEDUPE_MODES`：`inchi_key`（默认）/`inchi`（完整 InChI）/`smiles`（canonical isomeric）/
+     `connectivity`（去立体+去同位素）/`tautomer`（TautomerEnumerator 归一）/`molhash_tautomer`（RDKit MolHash）/`formula`（仅预筛）。
+   - API：`canonical_smiles / inchi_string(fixed_h=) / inchi_key / inchi_key_from_string / molhash /
+     strip_stereo / strip_isotopes / canonical_tautomer / dedupe_key(mol, mode) / identity_keys(mol) /
+     same_molecule(a, b, mode) / describe(mol)`。
+   - **身份不变式**：身份只由 2D 图 + 显式立体/同位素标签决定；计算前统一移除 3D 构象（避免 InChI 从坐标
+     推断未指定手性）并剥离 atom map。`chem.mol_properties` 与 `identity` 采用同一口径。
+2. **去重兜底**：`db.existing_smiles(keys, *, kind='product')` + `idx_products_smiles` 索引；
+   assembly 对 InChIKey 为空（InChI 失败）的最终产物用 canonical SMILES 做跨 run 去重。
+3. **CLI 增量**：`identify`（多标识输出/`--mode`/`--compare-smiles|--compare-mol`/`--json`）；
+   `fragments export --db --out [--ids]`（DB→fragments.json）；`fragments validate --db [--json] [--strict]`
+   （组分/3D/位点数/核心·内层·端基可用性）；包入口 `molassembly/__main__.py` 支持 `python -m molassembly`。
+4. **legacy 清理**：`legacy/A_B_merged_180.mol`（原仓库预组合产物）已删除；只保留原仓库输入片段
+   `mol.mol`（苯）与 `chain.mol`（链状醚），可直接 `fragments import --dir legacy/` 导入；其余为原型源码/锁文件。
+   历史分析文档中的相关测量值均标注"删除前实测"。
+5. **报告生成**：`scripts/build_report.py`（新增）自动采集文件结构/API/CLI/测试/基准，用 reportlab 生成
+   `docs/molassembly_技术报告.pdf`（中文字体 WQY Zen Hei 子集嵌入，可复现）。

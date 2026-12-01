@@ -158,3 +158,11 @@ def test_dedupe_from_exported_sdf(workdir):
     with Database(db) as d:
         d.list_products(kind="product", limit=1)
     assert cli.main(["dedupe", "--db", str(db), "--mol", str(out / "products.sdf"), "--json"]) == 0
+
+
+def test_package_main_entry_available():
+    """`python -m molassembly` 入口可用（__main__.py 暴露 cli.main）。"""
+    import molassembly.__main__ as entry
+
+    assert callable(entry.main)
+    assert entry.main is cli.main
