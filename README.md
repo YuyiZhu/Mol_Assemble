@@ -89,7 +89,7 @@
                      │ CLI（python3 -m molassembly.cli <subcommand>） │
                      │ init-db / fragments / assembly / products /    │
                      │ trace / export / stats / runs / assess /       │
-                     │ dedupe / demo                                  │
+                     │ dedupe / identify / demo                       │
                      └───────────────────────┬───────────────────────┘
                                              ▼
    ┌──────────────────────┐      ┌──────────────────────────────────────────┐
@@ -133,6 +133,8 @@ molecule_assemble/
 │   ├── 02_improvement_plan.md    # 改进方案（DB/评估/并行/溯源）
 │   ├── 03_usage.md               # 详细使用指南
 │   ├── 04_benchmark.md           # 性能基准（方法学 + 实测）
+│   ├── 05_molecule_identity.md   # 多套分子唯一标识方案（调研 + 本项目落地）
+│   ├── molassembly_技术报告.pdf  # 项目技术报告（PDF，由 scripts/build_report.py 生成）
 │   └── （04_benchmark_data.md / .json 由 scripts/benchmark.py 生成）
 ├── molassembly/
 │   ├── __init__.py               # 包入口/版本
@@ -144,8 +146,10 @@ molecule_assemble/
 │   ├── db.py                     # SQLite 数据库层
 │   ├── assembly.py               # core 逐层扩张 / Phase L·R / 并行
 │   ├── provenance.py             # 原子来源 / 装配树 / 回放 / 导出
+│   ├── identity.py               # 多套唯一标识 / 多语义去重键（InChI/InChIKey/SMILES/连通性/互变异构/MolHash）
 │   ├── examples.py               # 示例片段库与示例配置生成
-│   └── cli.py                    # 命令行入口
+│   ├── cli.py                    # 命令行入口
+│   └── __main__.py               # `python -m molassembly` 入口（等价 cli）
 ├── tests/
 │   ├── conftest.py               # 共享 fixture（SMILES → 3D 显式 H 分子）
 │   ├── test_chem.py
@@ -155,6 +159,8 @@ molecule_assemble/
 │   ├── test_assembly.py
 │   ├── test_provenance.py
 │   ├── test_config.py
+│   ├── test_identity.py
+│   ├── test_legacy.py
 │   └── test_cli.py
 ├── examples/                     # 示例片段库（由 demo / scripts/make_examples.py 生成）
 │   ├── fragments/                # 10 个示例片段 .mol（苯/吡啶/噻吩/呋喃…）
@@ -163,11 +169,12 @@ molecule_assemble/
 │   └── assembly_two_unit_core.json  # 两片段核心示例配置（layers=1）
 ├── scripts/
 │   ├── make_examples.py          # 生成 examples/ 示例片段与配置
-│   └── benchmark.py              # 性能基准（微基准/并行扩展性/确定性；输出 docs/04_benchmark_data.md）
+│   ├── benchmark.py              # 性能基准（微基准/并行扩展性/确定性；输出 docs/04_benchmark_data.md）
+│   └── build_report.py           # 生成 docs/molassembly_技术报告.pdf（技术报告）
 └── legacy/                       # 原始原型存档：只读参考，不参与构建/测试
     ├── main.py
     ├── getBackboneMergedPoint.py
-    ├── mol.mol / chain.mol / A_B_merged_180.mol
+    ├── mol.mol / chain.mol        # 仅保留原仓库输入片段（原组合产物已按需求删除）
     └── uv.lock
 ```
 
@@ -197,6 +204,7 @@ cd molecule_assemble
 
 # 方式 A：直接从源码目录运行（推荐，无需安装）
 python3 -m molassembly.cli --help
+python3 -m molassembly --help      # 等价入口（较短的模块入口）
 
 # 方式 B：以可编辑模式安装（获得 `molassembly` 命令入口；--no-deps 避免联网解析依赖）
 python3 -m pip install -e . --no-deps
@@ -266,6 +274,11 @@ python3 -m molassembly.cli fragments import --db out/molassembly.db --json examp
 # 查询
 python3 -m molassembly.cli fragments list --db out/molassembly.db
 python3 -m molassembly.cli fragments show --db out/molassembly.db --id frag-5904d865
+
+# 注册表导出（DB → fragments.json）与可用性校验
+python3 -m molassembly.cli fragments export --db out/molassembly.db --out out/fragments.json
+python3 -m molassembly.cli fragments validate --db out/molassembly.db
+python3 -m molassembly.cli fragments validate --db out/molassembly.db --json --strict
 ```
 
 > `--json` 导入保留片段原有的 `fragment_id`；`--dir` 目录导入会按「文件名 + 结构哈希」重新生成 id，因此与 JSON 导入的 id 可能不同（以 `fragments list` 结果为准）。后续配置/命令中的片段 id 请使用实际列表中的值。
@@ -423,9 +436,23 @@ python3 -m molassembly.cli assess --smiles "c1ccc(-c2ccncc2)cc1" --relax --json
 # 检查某个分子是否已在装配产物库中（InChIKey 去重查询；查 products 表，不含 fragments 片段库）
 # 退出码：找到返回 0，未找到返回 1（便于脚本判断）
 python3 -m molassembly.cli dedupe --db out/molassembly.db --smiles "c1ccc(-c2ccncc2)cc1"
+
+# 多套唯一标识 / 多语义去重键（InChI/InChIKey/SMILES/连通性/互变异构/MolHash…）
+python3 -m molassembly.cli identify --smiles "c1ccccc1"
+python3 -m molassembly.cli identify --smiles "c1ccccc1" --json --mode connectivity
+python3 -m molassembly.cli identify --smiles "c1ccccc1" --compare-smiles "C1=CC=CC=C1"
 ```
 
 > 所有子命令的完整参数以 `python3 -m molassembly.cli <subcommand> --help` 为准。
+
+#### 3.10 新增命令速查
+
+| 命令 | 作用 | 示例 |
+|---|---|---|
+| `python3 -m molassembly <sub>` | 与 `python3 -m molassembly.cli <sub>` 等价的短入口 | `python3 -m molassembly --help` |
+| `identify` | 计算 InChI/InChIKey/SMILES/连通性/互变异构/MolHash 等多套标识，或对比两种语义 | `python3 -m molassembly identify --smiles "c1ccccc1" [--json] [--mode inchi_key] [--compare-smiles ...]` |
+| `fragments export` | 把 DB 中的片段注册表导出为 `fragments.json` | `... fragments export --db out/molassembly.db --out out/fragments.json [--ids a,b]` |
+| `fragments validate` | 校验片段可用于组合（组分/3D/位点数/核心/内层/端基） | `... fragments validate --db out/molassembly.db [--json] [--strict]` |
 
 ---
 
@@ -492,7 +519,7 @@ with Database("demo_output/molassembly.db") as db:
 |---|---|
 | 索引 | 所有原子索引都是**所属分子内 0-based**；跨接口不混用 1-based |
 | molblock | V2000、**含显式 H 与 3D 坐标**；片段/产物都以 molblock 作为可持久化结构载体 |
-| 分子身份 | 完整 27 字符 **InChIKey**；SMILES 使用 isomeric `Chem.MolToSmiles` |
+| 分子身份 | 默认 **完整 27 字符 InChIKey**（`kind='product'` 全局唯一键）；`identity.py` 另提供完整 InChI / canonical SMILES / 连通性（去立体+去同位素）/ 互变异构 / MolHash / 分子式预筛等语义模式；**身份只由 2D 图 + 显式立体标签决定（计算前剔除 3D 构象与 atom map）**，InChI 失败时跨 run 去重用 canonical SMILES 兜底 |
 | 去重 | **仅最终产物 `kind='product'`** 全局 InChIKey 唯一（SQLite 部分唯一索引）；`core/arm` 允许跨 run 重复，供回放/审计；运行内中间态去重键为 `(InChIKey, 开放位点签名)` |
 | 确定性 | 同配置 + 同片段库 → 同产物集合与顺序；片段 3D 生成使用 `FragmentLibrary(seed=0xF00D)`（不属于 `AssemblyConfig`）；拼接无随机性；延伸位点选择基于**拓扑距离 + 对称序/原子索引确定性 tie-break**（不依赖 3D 构象，同一片段库经 JSON 往返/多 workers 结果一致） |
 | 依赖 | 仅标准库 + `rdkit` + `numpy`；库模块不 `print`（CLI 除外），日志用 `logging` |
@@ -518,10 +545,12 @@ python3 -m pytest tests/test_assess.py -q
 python3 -m pytest tests/test_provenance.py -q
 python3 -m pytest tests/test_assembly.py -q
 python3 -m pytest tests/test_config.py -q
+python3 -m pytest tests/test_identity.py -q
+python3 -m pytest tests/test_legacy.py -q
 python3 -m pytest tests/test_cli.py -q
 ```
 
-当前测试套件共 **143 个测试全部通过**（`python3 -m pytest tests/ -q`，含 chem/fragments/db/assess/assembly/provenance/config/cli；以实际运行输出为准）。约定：测试离线、快速（单文件 < 30 s）、使用 `tmp_path`、不写项目目录外文件。
+当前测试套件共 **158 个测试全部通过**（`python3 -m pytest tests/ -q`；collect 分项：chem 24 / assess 44 / db 26 / assembly 15 / provenance 12 / fragments 11 / cli 9 / config 6 / identity 9 / legacy 2）。约定：测试离线、快速（单文件 < 30 s）、使用 `tmp_path`、不写项目目录外文件。
 
 **性能基准**（方法学与指标定义见 [docs/04_benchmark.md](docs/04_benchmark.md)；原始数据待 `docs/04_benchmark_data.md`）：
 
@@ -539,7 +568,9 @@ python3 scripts/benchmark.py --out docs/04_benchmark_data.md
 
 ## 项目状态与限制
 
-**已实现并经过集成验证（以代码为准）**：数据模型/配置（`models.py`/`config.py`）、单步拼接与位点识别（`chem.py`）、片段库（`fragments.py`）、结构评估（`assess.py`）、SQLite 数据层（`db.py`）、逐层并行组合（`assembly.py`）、溯源/回放/导出（`provenance.py`）、命令行（`cli.py`）、示例片段与配置生成（`examples.py` + `scripts/make_examples.py`）。`python3 -m molassembly.cli demo --workdir /tmp/demo_test --layers 2 --workers 4 --force` 已由项目维护者端到端验证通过（片段→组合→评估→去重→查询→追溯回放→导出）；`python3 -m pip wheel --no-deps .` 可构建 `molassembly-0.2.0` wheel，安装后 `molassembly --help` 可用；`python3 -m pytest tests/ -q` 当前 **143 passed**。
+**已实现并经过集成验证（以代码为准）**：数据模型/配置（`models.py`/`config.py`）、单步拼接与位点识别（`chem.py`）、片段库（`fragments.py`）、**多套唯一标识/多语义去重键（`identity.py`）**、结构评估（`assess.py`）、SQLite 数据层（`db.py`，含 `existing_smiles` SMILES 兜底去重与索引）、逐层并行组合（`assembly.py`）、溯源/回放/导出（`provenance.py`）、命令行（`cli.py` + `__main__.py`，新增 `identify`/`fragments export`/`fragments validate`）、示例片段与配置生成（`examples.py` + `scripts/make_examples.py`）。
+
+本轮要点：**身份计算剔除 3D 构象/atom map**（InChI 不再因构象差异产生不同 key）；InChI 失败时最终产物跨 run 去重使用 canonical SMILES 兜底；**legacy 清理**为仅保留原仓库输入片段 `mol.mol`/`chain.mol`（原组合产物 `A_B_merged_180.mol` 已删除，见「已知限制」）；`python3 -m molassembly.cli demo --workdir /tmp/demo_test --layers 2 --workers 4 --force` 已由项目维护者端到端验证通过（片段→组合→评估→去重→查询→追溯回放→导出，4568 拼接/2078 产物/570 arm）；`python3 -m pip wheel --no-deps .` 可构建 `molassembly-0.2.0` wheel，安装后 `molassembly --help` 可用；`python3 -m pytest tests/ -q` 当前 **158 passed**。
 
 **已知限制**：
 
@@ -549,7 +580,9 @@ python3 scripts/benchmark.py --out docs/04_benchmark_data.md
 - SQLite 单写者：组合主进程串行写库，worker 不写库；
 - `store_intermediates` 在 `layers>0` 时必须为 `true`（线性链 `parent_id`/回放依赖真实中间节点；显式 `false` 会被拒绝；`layers=0` 无中间态可存）；中间态入库使 DB 体积随节点数增长，轻量中间态为未来优化方向；
 - **本文档不承诺任何性能数字**（绝对耗时随环境变化）；并发效率/吞吐/内存的实际数据以 [docs/04_benchmark.md](docs/04_benchmark.md) 的正式实测为准（含 1/2/4/8 workers 扩展性与确定性校验）；
-- `legacy/` 为原始原型存档，仅参考阅读，不被构建/测试引用。
+- `legacy/` 为原始原型存档，仅参考阅读，不被构建/测试引用；其中**只保留原仓库自带的两个输入片段**
+  `mol.mol`、`chain.mol`（原预组合产物 `A_B_merged_180.mol` 已按需求删除），可直接导入：
+  `python3 -m molassembly.cli fragments import --db out/m.db --dir legacy/`。
 
 ---
 
@@ -563,6 +596,8 @@ python3 scripts/benchmark.py --out docs/04_benchmark_data.md
 | [docs/INTERFACES.md](docs/INTERFACES.md) | 模块接口契约（权威：数据结构、签名、工程约定） |
 | [docs/03_usage.md](docs/03_usage.md) | 详细使用指南：完整 CLI 参考、配置、Python API、追溯/导出、排错 |
 | [docs/04_benchmark.md](docs/04_benchmark.md) | 性能基准：方法学、指标定义、环境、实测结果与数据文件说明（数字以实测为准） |
+| [docs/05_molecule_identity.md](docs/05_molecule_identity.md) | 多套分子唯一标识方案调研 + 本项目多语义去重策略（InChIKey 之外：完整 InChI/SMILES/连通性/互变异构/MolHash 等） |
+| [docs/molassembly_技术报告.pdf](docs/molassembly_技术报告.pdf) | 项目技术报告 PDF（由 `scripts/build_report.py` 生成） |
 
 ---
 

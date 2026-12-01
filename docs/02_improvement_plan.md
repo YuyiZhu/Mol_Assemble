@@ -26,11 +26,11 @@
 
 ```
 ┌────────────────────────────────────────────────────────────────────────────┐
-│  CLI / JSON 配置  (python3 -m molassembly.cli <subcommand>)                │
+│  CLI / JSON 配置  (python3 -m molassembly[.cli] <subcommand>)              │
 │  init-db │ fragments │ assembly │ products │ trace │ export │ stats │ runs  │
-│  assess │ dedupe │ demo                                                    │
+│  assess │ dedupe │ identify │ demo                                         │
 └───────────────┬────────────────────────────────────────────────────────────┘
-                │ AssemblyConfig（core/layers/fragments/assess/splice/site/n_workers…）
+                │ AssemblyConfig（core/layers/fragments/assess/splice/n_workers…）
                 ▼
 ┌──────────────────────────┐      ┌─────────────────────────────────────────┐
 │ 片段库 FragmentLibrary    │      │ 组合引擎 assembly                       │
@@ -85,7 +85,7 @@
 |---|---|---|
 | 0-based 索引 | 所有 `atom_idx/h_idx` 都是「所属分子内 0-based」；CLI/文档不得混用 1-based | `models.py:5`；`INTERFACES.md §3.3` |
 | molblock 规格 | V2000、含显式 H、3D 坐标；`Chem.MolToMolBlock(..., kekulize=True)` | `INTERFACES.md §3.1` |
-| 分子身份 | 完整 27 字符 `InChIKey` 为唯一键；SMILES 用 isomeric `MolToSmiles` | `INTERFACES.md §3.2`；`chem.mol_properties` |
+| 分子身份 | 默认完整 27 字符 `InChIKey` 为唯一键；SMILES 用 isomeric `MolToSmiles`；身份由 **2D 图 + 显式立体标签**决定（计算前剔除 3D 构象与 atom map），另有 `identity.py` 的多语义模式 | `INTERFACES.md §3.2`；`chem.mol_properties`；`identity.py` |
 | 原子来源 | `atom_sources` 长度必须 == 产物原子数，且顺序与产物原子一致 | `models.py:8`；`provenance.verify_provenance` |
 | JSON 安全 | 所有入库/返回值必须 JSON 可序列化（numpy 标量转 float/int） | `INTERFACES.md §1`；`models._json_safe` |
 | 确定性 | 同输入同输出；不依赖全局可变状态；排序/分块固定 | `INTERFACES.md §1`；`assembly.py` 的确定性编排 |
@@ -219,7 +219,7 @@ CREATE TABLE products (
 |---|---|---|---|---|
 | 运行内节点级 | 任意新生成的 `core/arm/product` 候选 | **`(InChIKey, 开放位点签名)`**；最终产物 seal 后 `open_sites` 为空 → 退化为纯 `InChIKey` | 主进程内存 `set`（`assembly._dedupe_results`） | 避免重复工作，同时保留「同一中间态从不同剩余位点继续延伸」的分支 |
 | 运行内最终产物 | `kind='product'` 候选 | `InChIKey` | 主进程内存 `set` | 同一运行内最终产物唯一 |
-| 跨 run 全局 | **仅 `kind='product'`** | `InChIKey` | **SQLite 部分唯一索引** + 插入前 `existing_inchi_keys()` 预查 | 与「已组合数据库」比对去重 |
+| 跨 run 全局 | **仅 `kind='product'`** | `InChIKey`（InChI 失败时 canonical SMILES 兜底） | **SQLite 部分唯一索引** + 插入前 `existing_inchi_keys()` 预查；SMILES 兜底走 `existing_smiles()` + `idx_products_smiles` | 与「已组合数据库」比对去重 |
 | 跨 run 中间态 | `kind='core'` / `kind='arm'` | 不去重 | 普通索引 `parent_id`、`fragment_id`；允许跨 run 重复 | 保证装配树完整、支持回放与审计 |
 
 部分唯一索引（`db.py` 实际 DDL）：
@@ -233,12 +233,20 @@ CREATE UNIQUE INDEX ux_products_final_inchi
 
 > **为什么中间态去重键要带开放位点签名**：同一中间态分子可能因「从片段的不同剩余位点继续延伸」而构成不同的未来组合空间（如苯环上的邻/间/对位；`growth_site_strategy="all"` 时尤其明显）。若仅按 InChIKey 去重，会错误地把这些分支合并，导致最终产物集合缺失。最终产物 seal 后没有开放位点，因此等价于纯 InChIKey 去重。实现见 `assembly._dedupe_results`（键 `(identity, site_sig)`）。
 
+**多语义身份与兜底（`identity.py` + `db.py`）**：
+
+- 默认去重模式为 **`inchi_key`**（标准 InChIKey，27 字符；区分立体/同位素，不合并互变异构）；`identity.DEDUPE_MODES` 另提供可选的语义模式：
+  `inchi`（完整标准 InChI，可逆、更严格）、`smiles`（canonical isomeric SMILES）、`connectivity`（去立体+去同位素）、`tautomer`（TautomerEnumerator 规范化）、`molhash_tautomer`（RDKit MolHash HetAtomTautomer）、`formula`（仅预筛，不唯一）。
+  这些模式通过 `identity.dedupe_key(mol, mode)` / `identity.same_molecule(a, b, mode)` / CLI `identify` 使用；**DB 的唯一索引仍以默认 InChIKey 为准**（InChI 为空的结构没有 InChIKey 唯一约束，靠 canonical SMILES 兜底预查/索引），非默认语义去重属于按需分析/扩展能力。
+- **身份与 3D 构象无关**：`chem.mol_properties` 与 `identity` 在计算身份前都会剔除 conformer 与 atom map——标准 InChI 会从 3D 坐标推断未显式指定的手性，若直接用带 3D 的分子计算，同一结构可能因构象不同得到不同 InChIKey。
+- **InChI 失败的 canonical SMILES 兜底**：极少数结构（特殊价态/金属配合物等）无法生成 InChIKey；最终产物跨 run 去重时，`assembly` 对 `inchi_key` 为空的结构改用 canonical SMILES 查询 `db.existing_smiles(..., kind='product')`（只查最终产物，走 `idx_products_smiles` 索引），避免重复写入。
+
 **插入一致性**：
 
 - `insert_product(rec)`：`kind='product'` 且 `inchi_key` 已存在 → 返回 `None`（重复）；其他节点（core/arm）不受唯一约束。
 - `insert_products(recs)`：单事务批量写入，返回 `InsertStats(inserted, duplicates)`；重复键计入 `duplicates`，不抛异常。
 - `assembly` 在最终产物落库前先 `existing_inchi_keys(keys)` 分块预查（减少批量插入中的冲突判定开销），再批量插入；统计 `dedupe_db/duplicates`。
-- 去重键统一由 `chem.mol_properties` 计算（sanitize 后 `MolToInchiKey`），避免不同调用路径算出不同身份。
+- 去重键统一由 `chem.mol_properties` / `identity` 计算（**剔除 3D 构象与 atom map**，只由 2D 图 + 显式立体标签决定），避免不同调用路径/不同构象算出不同身份；InChI 失败时最终产物以 canonical SMILES 兜底去重。
 
 ### 2.4 索引设计
 
@@ -252,10 +260,11 @@ CREATE UNIQUE INDEX ux_products_final_inchi
 | `idx_products_fragment_id` | `fragment_id` | 「含该接入片段的节点」查询 |
 | `idx_products_score_total` | `score_total` | 按评分排序/筛选（`min_score/max_score`） |
 | `idx_products_formula` | `formula` | 分子式过滤 |
+| `idx_products_smiles` | `smiles` | InChIKey 为空时的 canonical SMILES 兜底去重（`existing_smiles`） |
 | `idx_products_run_id` | `run_id` | 按运行导出/统计 |
 | `idx_fragments_inchi_key` | `fragments.inchi_key` | 片段按结构查重 |
 
-索引选择原则：优先覆盖 CLI/README 暴露的高频过滤（`run_id/kind/layer/status/parent_id/fragment_id/score_total/formula`）；不建低选择度的组合索引以免写放大；`inchi_key` 的全局唯一性由部分索引承担，中间态 `inchi_key` 查询走普通列扫描/未来可加非唯一索引（当前 `load_inchi_keys` 等按 `kind` 过滤；若性能需要可加 `idx_products_inchi_key`，【待实现/以代码为准】）。
+索引选择原则：优先覆盖 CLI/README 暴露的高频过滤（`run_id/kind/layer/status/parent_id/fragment_id/score_total/formula`）；不建低选择度的组合索引以免写放大；`inchi_key` 的全局唯一性由部分索引承担，中间态 `inchi_key` 查询走普通列扫描/未来可加非唯一索引（当前 `load_inchi_keys` 等按 `kind` 过滤；若性能需要可加 `idx_products_inchi_key`，【待实现/以代码为准】）；`smiles` 列为 InChI 失败时的 SMILES 兜底去重提供索引（`idx_products_smiles`）。
 
 ### 2.5 CRUD / 查询 / 统计 API
 
@@ -264,6 +273,7 @@ CREATE UNIQUE INDEX ux_products_final_inchi
 | fragments | `upsert_fragment/get_fragment/list_fragments/update_fragment/delete_fragment/count_fragments` | 幂等 upsert；字段校验；分页 |
 | runs | `create_run/finish_run/get_run/list_runs` | config 快照、状态、stats |
 | products 写 | `insert_product/insert_products` | 单条/批量事务；重复返回 `None`/计入 duplicates |
+| 去重兜底 | `existing_smiles(keys, *, kind='product')` | InChIKey 为空的结构用 canonical SMILES 分块预查（SMILES 兜底） |
 | products 读 | `get_product/get_product_by_inchi_key/product_exists/existing_inchi_keys/load_inchi_keys/list_products/iter_products/count_products` | 过滤/排序/分页；大表流式 `iter_products` |
 | 维护 | `update_product`（白名单字段）、`delete_product(cascade=True)`（递归删后代，返回删除数）、`vacuum` | 白名单防误改；级联完整 |
 | 装配树 | `get_children/get_ancestors(root-first, 不含自身)/get_descendants` | 回放与 lineage 查询基础 |
@@ -942,15 +952,17 @@ cfg = load_assembly_config("config.json")   # JSON → AssemblyConfig（纯 data
 | `molassembly/db.py` | ✅ | §5 | SQLite CRUD/去重/lineage/stats/WAL（`tests/test_db.py`） |
 | `molassembly/assembly.py` | ✅ | §6 | Phase L/R、进程池、去重、批量入库、运行统计 |
 | `molassembly/provenance.py` | ✅ | §6 | 核心构建、原子来源合并、装配树格式化、回放、校验、SDF/CSV/JSONL、SVG |
+| `molassembly/identity.py` | ✅ | — | 多套唯一标识/多语义去重键（InChI/InChIKey/SMILES/连通性/互变异构/MolHash/分子式预筛）+ `same_molecule`/`describe`；9 个专项测试 |
 | `molassembly/examples.py` | ✅ | — | 示例片段库（10 个）与示例配置生成 |
-| `molassembly/cli.py` | ✅ | §6 | CLI：`init-db/fragments/assembly/products/trace/export/stats/runs/assess/dedupe/demo`（部分含二级子命令；demo/全流程已集成验证） |
+| `molassembly/cli.py` | ✅ | §6 | CLI：`init-db/fragments/assembly/products/trace/export/stats/runs/assess/dedupe/identify/demo`（部分含二级子命令，`fragments` 新增 export/validate）；demo/全流程已集成验证 |
+| `molassembly/__main__.py` | ✅ | — | `python -m molassembly` 短入口（等价 `python -m molassembly.cli`） |
 | `tests/conftest.py` | ✅ | — | 共享 fixture（SMILES → 3D 显式 H 分子） |
 | `tests/test_db.py` | ✅ | §5 | DB 测试 |
-| `tests/test_chem.py` / `test_fragments.py` / `test_db.py` / `test_assess.py` / `test_assembly.py` / `test_provenance.py` / `test_config.py` / `test_cli.py` | ✅ | — | 全部测试已随模块交付 |
+| `tests/test_chem.py` / `test_fragments.py` / `test_db.py` / `test_assess.py` / `test_assembly.py` / `test_provenance.py` / `test_config.py` / `test_cli.py` / `test_identity.py` / `test_legacy.py` | ✅ | — | 全部测试已随模块交付（`tests/test_legacy.py` 校验 legacy 输入片段可导入/可用） |
 | `examples/fragments/` | ✅ | — | 10 个示例片段（`scripts/make_examples.py` 生成） |
-| `scripts/` | ✅ | — | `make_examples.py`（示例片段生成）、`benchmark.py`（基准；输出 `docs/04_benchmark_data.md`） |
+| `scripts/` | ✅ | — | `make_examples.py`（示例片段生成）、`benchmark.py`（基准；输出 `docs/04_benchmark_data.md`）、`build_report.py`（生成 `docs/molassembly_技术报告.pdf`） |
 
-> 交付前会以最终文件清单校对本表。README「快速开始」中的 `init-db → fragments import → assembly run → products list → trace → export` 流程已按当前 CLI 在临时数据库上冒烟验证（示例片段、`layers=1/2`）；一键 `demo`（`--layers 2 --workers 4`）已由项目维护者端到端验证通过（片段→组合→评估→去重→追溯回放→导出）。`benchmark` 正式数据已回填至 `docs/04_benchmark.md`（原始数据 `docs/04_benchmark_data.md/.json`）。当前测试套件 `python3 -m pytest tests/ -q` 全绿：**143 passed**（collect 分项：chem 22、assess 44、db 25、assembly 15、provenance 12、fragments 11、cli 8、config 6；以实际运行输出为准）。
+> 交付前会以最终文件清单校对本表。README「快速开始」中的 `init-db → fragments import → assembly run → products list → trace → export` 流程已按当前 CLI 在临时数据库上冒烟验证（示例片段、`layers=1/2`）；一键 `demo`（`--layers 2 --workers 4`）已由项目维护者端到端验证通过（片段→组合→评估→去重→追溯回放→导出）。`benchmark` 正式数据已回填至 `docs/04_benchmark.md`（原始数据 `docs/04_benchmark_data.md/.json`）。当前测试套件 `python3 -m pytest tests/ -q` 全绿：**158 passed**（collect 分项：chem 24、assess 44、db 26、assembly 15、provenance 12、fragments 11、cli 9、config 6、identity 9、legacy 2；以实际运行输出为准）。
 
 ---
 
@@ -1010,3 +1022,5 @@ cfg = load_assembly_config("config.json")   # JSON → AssemblyConfig（纯 data
 | `../README.md` | 项目总览与快速开始 |
 | [`03_usage.md`](./03_usage.md) | 详细使用指南：完整 CLI 参考、配置、Python API、追溯/导出、排错 |
 | [`04_benchmark.md`](./04_benchmark.md) | 性能基准：方法学、指标定义、环境、实测结果与数据文件；原始数据由 `scripts/benchmark.py` 输出到 `docs/04_benchmark_data.md` |
+| [`05_molecule_identity.md`](./05_molecule_identity.md) | 多套分子唯一标识方案调研 + 本项目多语义去重策略与 `identity.py` 落点 |
+| [`molassembly_技术报告.pdf`](./molassembly_技术报告.pdf) | 项目技术报告（PDF，由 `scripts/build_report.py` 生成） |

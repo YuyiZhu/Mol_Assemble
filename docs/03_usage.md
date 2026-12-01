@@ -30,6 +30,7 @@ python3 -m molassembly.cli --help
 ```bash
 # 方式 A：源码目录内直接运行（推荐；无需安装）
 python3 -m molassembly.cli --help
+python3 -m molassembly --help      # 等价短入口（python -m molassembly <subcommand>）
 
 # 方式 B：可编辑安装（获得 `molassembly` 命令入口；--no-deps 避免联网解析依赖）
 python3 -m pip install -e . --no-deps
@@ -76,7 +77,8 @@ demo 默认 `layers=2`、`workers=auto`（`0 → min(8, CPU)`）；支持 `--lay
 | `layers=n` | **每个臂**延伸 n 个片段（总片段数 = 核心单元数 + 2n）；`n=0` 时核心本身以 identity 产物节点入库 |
 | 开放位点 | 当前仍可继续成键的 X–H 位点；成键后 H 被删除、位点失效 |
 | `run_id` | 一次组合运行的唯一 id；写入 `runs.config_json` 与所有节点 |
-| 去重 | **仅最终产物** `kind='product'` 全局 InChIKey 唯一；`core/arm` 允许跨 run 重复（回放/审计需要）；运行内中间态去重键 = `(InChIKey, 开放位点签名)`，以保留「同一中间态从不同剩余位点继续延伸」的分支 |
+| 分子身份 | 默认完整 **InChIKey**（27 字符）为唯一键；`identity.py` 另提供完整 InChI / canonical SMILES / 连通性 / 互变异构 / MolHash / 分子式预筛等语义模式；**身份只由 2D 图 + 显式立体标签决定（计算前剔除 3D 构象与 atom map）** |
+| 去重 | **仅最终产物** `kind='product'` 全局 InChIKey 唯一；`core/arm` 允许跨 run 重复（回放/审计需要）；运行内中间态去重键 = `(InChIKey, 开放位点签名)`，以保留「同一中间态从不同剩余位点继续延伸」的分支；InChIKey 为空时最终产物用 canonical SMILES 兜底去重 |
 
 > 更严谨的语义与不变量见 [02 §1.4/§1.5](./02_improvement_plan.md#14-全局不变式所有模块共同遵守)。
 
@@ -135,7 +137,7 @@ python3 -m molassembly.cli fragments build \
 - 未给 `--explicit-sites` 时按 `SiteConfig` 规则自动识别位点；
 - 输出会列出识别到的位点 `(atom_idx, h_idx, element)`。
 
-### 3.4 查看 / 删除片段
+### 3.4 查看 / 删除 / 导出 / 校验片段
 
 ```bash
 # 列表（表格）
@@ -149,6 +151,14 @@ python3 -m molassembly.cli fragments show --db out/molassembly.db --id frag-5904
 
 # 删除（存在返回 0，不存在返回 1）
 python3 -m molassembly.cli fragments delete --db out/molassembly.db --id frag-5904d865
+
+# 注册表导出（DB → fragments.json，import 的反向操作）
+python3 -m molassembly.cli fragments export --db out/molassembly.db --out out/fragments.json
+python3 -m molassembly.cli fragments export --db out/molassembly.db --out out/frags_benzene.json --ids frag-5904d865
+
+# 可用性校验（组分/3D/位点数/能否作核心·内层·端基）；--strict 有问题时退出码 1
+python3 -m molassembly.cli fragments validate --db out/molassembly.db
+python3 -m molassembly.cli fragments validate --db out/molassembly.db --json --strict
 ```
 
 ### 3.5 片段 JSON 结构
@@ -550,6 +560,27 @@ else:
 
 > `splice_molecules` 是纯函数：不修改入参、失败返回 `ok=False` 的 `SpliceResult` 而不是抛异常；`merged_to_final` 可用于自建原子溯源。
 
+### 8.6 多套唯一标识（`identity`）
+
+```python
+from molassembly import identity
+from rdkit import Chem
+
+mol = Chem.MolFromSmiles("c1ccccc1")
+
+print(identity.DEDUPE_MODES)                    # 7 种语义模式及说明
+print(identity.inchi_key(mol))                  # 默认去重键（27 字符）
+print(identity.inchi_string(mol))               # 完整 InChI
+print(identity.dedupe_key(mol, "connectivity")) # 去立体+去同位素后的 canonical SMILES
+print(identity.same_molecule(
+    mol, Chem.MolFromSmiles("C1=CC=CC=C1"), mode="inchi_key"
+))  # True
+print(identity.identity_keys(mol))              # 一次算出 InChI/InChIKey/SMILES/连通性/互变异构/MolHash 家族/分子式
+print(identity.describe(mol))                   # formula/n_atoms/exact_mass/mw/net_charge
+```
+
+> 语义模式：`inchi_key`（默认）、`inchi`、`smiles`、`connectivity`、`tautomer`、`molhash_tautomer`、`formula`（仅预筛）。所有函数对非法输入尽量返回空串而不抛异常；身份计算前会剔除 3D 构象与 atom map（只由 2D 图 + 显式立体标签决定）。详见 [docs/05_molecule_identity.md](./05_molecule_identity.md)。
+
 ---
 
 ## 9. 单分子评估与去重检查
@@ -579,6 +610,24 @@ python3 -m molassembly.cli dedupe --db out/molassembly.db --mol some.mol --json
 
 退出码：**找到返回 0，未找到返回 1**（便于脚本判断）；参数缺失返回 2。注意：`dedupe` 查询的是 **`products` 表（装配节点，含 core/arm/product 所有 kind）**，不含 `fragments` 片段库；片段结构查重请用 `fragments list/show`（或 DB `get_fragment`/`fragments.inchi_key` 索引）。
 
+### 9.3 多套唯一标识 / 多语义去重键（`identify`）
+
+```bash
+# 输出分子描述 + 多套标识（InChI/InChIKey/SMILES/去立体/去同位素/连通性/互变异构/MolHash 家族/分子式）
+python3 -m molassembly identify --smiles "c1ccccc1"
+python3 -m molassembly identify --smiles "c1ccccc1" --json
+
+# 只输出某个语义模式下的去重键（空键时退出码 1）
+python3 -m molassembly identify --smiles "c1ccccc1" --mode inchi_key
+python3 -m molassembly identify --smiles "c1ccccc1" --mode connectivity
+
+# 两种分子按全部语义模式对比是否“同一分子”
+python3 -m molassembly identify --smiles "c1ccccc1" --compare-smiles "C1=CC=CC=C1"
+python3 -m molassembly identify --mol some.mol --compare-mol other.mol --json
+```
+
+输出要点：`describe`（formula/n_atoms/exact_mass/mw/net_charge）、`keys`（inchi/inchi_key/inchi_fixed_h/smiles/smiles_no_stereo/smiles_no_isotope/connectivity_key/tautomer_key/formula/molhash_*），以及 `compare`（每个语义模式下 `same/a/b`）。身份计算已剔除 3D 构象与 atom map，因此同一结构不同构象得到相同 key。
+
 ---
 
 ## 10. 命令速查表
@@ -603,9 +652,12 @@ python3 -m molassembly.cli dedupe --db out/molassembly.db --mol some.mol --json
 | `runs show` | 运行详情 | `--db --run-id` |
 | `assess` | 单分子评估 | `--smiles/--mol/--molblock [--relax] [--json]` |
 | `dedupe` | 去重检查 | `--db --smiles/--mol [--json]` |
+| `identify` | 多套唯一标识/语义去重键/双分子对比 | `--smiles/--mol/--molblock [--mode] [--compare-smiles/--compare-mol] [--json]` |
+| `fragments export` | DB 片段注册表导出 JSON | `--db --out [--ids]` |
+| `fragments validate` | 片段可用性校验 | `--db [--json] [--strict]` |
 | `demo` | 一键端到端演示 | `[--workdir] [--layers] [--workers] [--max-products] [--relax] [--force] [--quiet]` |
 
-> 通用：`--db` 默认 `molassembly.db`；`--version` 查看版本；`-h/--help` 查看子命令帮助。
+> 通用：`--db` 默认 `molassembly.db`；`--version` 查看版本；`-h/--help` 查看子命令帮助。所有子命令都可用 `python3 -m molassembly <subcommand>` 等价调用（`__main__.py` 入口）。
 
 ---
 
@@ -614,7 +666,7 @@ python3 -m molassembly.cli dedupe --db out/molassembly.db --mol some.mol --json
 | 退出码 | 含义 | 典型场景 |
 |---|---|---|
 | `0` | 成功 | 命令正常完成；`dedupe` 找到分子 |
-| `1` | 运行期错误/未找到 | `assembly run` 失败；`products/fragments show` 不存在；`dedupe` 未找到 |
+| `1` | 运行期错误/未找到 | `assembly run` 失败；`products/fragments show` 不存在；`dedupe` 未找到；`identify --mode` 键为空；`fragments validate --strict` 存在无效片段 |
 | `2` | 用法错误/参数缺失 | argparse 参数非法；`fragments import` 缺 `--json/--dir`；`assess` 缺输入；demo 工作目录非空且未加 `--force` |
 | `130` | 用户中断 | Ctrl-C |
 
@@ -668,4 +720,6 @@ CLI `export` 支持 `--layer/--status/--min-score`；更细的条件（`run_id`/
 | [`01_repo_analysis.md`](./01_repo_analysis.md) | 原始原型分析 + 代码级问题清单 |
 | [`02_improvement_plan.md`](./02_improvement_plan.md) | 设计/配置/算法/数据库/溯源细节 |
 | [`04_benchmark.md`](./04_benchmark.md) | 性能基准方法学与实测 |
+| [`05_molecule_identity.md`](./05_molecule_identity.md) | 多套分子唯一标识方案调研 + 本项目 `identity` 模块 |
+| [`molassembly_技术报告.pdf`](./molassembly_技术报告.pdf) | 项目技术报告（PDF，由 `scripts/build_report.py` 生成） |
 | [`INTERFACES.md`](./INTERFACES.md) | 模块接口契约（权威） |
