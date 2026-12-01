@@ -782,7 +782,7 @@ root: kind='core'  parent_id=NULL  layer=0  depth_l=depth_r=0
 
 | 函数 | 输出 | 内容 |
 |---|---|---|
-| `export_sdf(db, path, *, filters=None, include_molblock=True, atom_maps=True, atom_provenance=True)` | `.sdf` | 每个产物一条记录：分子级 provenance 属性（product_id/run_id/kind/layer/parent_id/fragment_id/inchi_key/smiles/formula/score/status/seed ids…）+ 可选按片段着色的 atom map 编号；可在 PyMOL/Chimera/图像软件中直接查看；SDF 可被 RDKit 读回，`dedupe --mol` 可正确识别其身份（已实测） |
+| `export_sdf(db, path, *, filters=None, atom_maps=True, atom_provenance=True)` | `.sdf` | 每个产物一条记录：分子级 provenance 属性（product_id/run_id/kind/layer/parent_id/fragment_id/inchi_key/smiles/formula/score/status/seed ids…）+ 可选按片段着色的 atom map 编号；可在 PyMOL/Chimera/图像软件中直接查看；SDF 可被 RDKit 读回，`dedupe --mol` 可正确识别其身份（已实测） |
 | `export_sdf_records(records, path, *, atom_maps=True, atom_provenance=True)` | `.sdf` | 把给定的若干 `ProductRecord` 直接写 SDF（单条导出/自定义筛选；`trace --sdf` 走此路径，不依赖 DB filters） |
 | `export_csv(db, path, *, filters=None)` | `.csv` | 产物摘要（不含坐标/molblock）：id、run、kind、layer、depth、parent、fragment、smiles、inchi_key、formula、scores、status |
 | `export_jsonl(db, path, *, filters=None, include_molblock=False)` | `.jsonl` | 完整记录逐行 JSON（可选含 molblock），适合下游脚本/流水线 |
@@ -950,7 +950,7 @@ cfg = load_assembly_config("config.json")   # JSON → AssemblyConfig（纯 data
 | `examples/fragments/` | ✅ | — | 10 个示例片段（`scripts/make_examples.py` 生成） |
 | `scripts/` | ✅ | — | `make_examples.py`（示例片段生成）、`benchmark.py`（基准；输出 `docs/04_benchmark_data.md`） |
 
-> 交付前会以最终文件清单校对本表。README「快速开始」中的 `init-db → fragments import → assembly run → products list → trace → export` 流程已按当前 CLI 在临时数据库上冒烟验证（示例片段、`layers=1/2`）；一键 `demo`（`--layers 2 --workers 4`）已由项目维护者端到端验证通过（片段→组合→评估→去重→追溯回放→导出）。`benchmark` 正式数据已回填至 `docs/04_benchmark.md`（原始数据 `docs/04_benchmark_data.md/.json`）。当前测试套件 `python3 -m pytest tests/ -q` 全绿：**142 passed**（collect 分项：chem 22、assess 44、db 25、assembly 14、provenance 12、fragments 11、cli 8、config 6；以实际运行输出为准）。
+> 交付前会以最终文件清单校对本表。README「快速开始」中的 `init-db → fragments import → assembly run → products list → trace → export` 流程已按当前 CLI 在临时数据库上冒烟验证（示例片段、`layers=1/2`）；一键 `demo`（`--layers 2 --workers 4`）已由项目维护者端到端验证通过（片段→组合→评估→去重→追溯回放→导出）。`benchmark` 正式数据已回填至 `docs/04_benchmark.md`（原始数据 `docs/04_benchmark_data.md/.json`）。当前测试套件 `python3 -m pytest tests/ -q` 全绿：**143 passed**（collect 分项：chem 22、assess 44、db 25、assembly 15、provenance 12、fragments 11、cli 8、config 6；以实际运行输出为准）。
 
 ---
 

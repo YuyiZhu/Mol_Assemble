@@ -521,7 +521,7 @@ python3 -m pytest tests/test_config.py -q
 python3 -m pytest tests/test_cli.py -q
 ```
 
-当前测试套件共 **142 个测试全部通过**（`python3 -m pytest tests/ -q`，含 chem/fragments/db/assess/assembly/provenance/config/cli；以实际运行输出为准）。约定：测试离线、快速（单文件 < 30 s）、使用 `tmp_path`、不写项目目录外文件。
+当前测试套件共 **143 个测试全部通过**（`python3 -m pytest tests/ -q`，含 chem/fragments/db/assess/assembly/provenance/config/cli；以实际运行输出为准）。约定：测试离线、快速（单文件 < 30 s）、使用 `tmp_path`、不写项目目录外文件。
 
 **性能基准**（方法学与指标定义见 [docs/04_benchmark.md](docs/04_benchmark.md)；原始数据待 `docs/04_benchmark_data.md`）：
 
@@ -539,7 +539,7 @@ python3 scripts/benchmark.py --out docs/04_benchmark_data.md
 
 ## 项目状态与限制
 
-**已实现并经过集成验证（以代码为准）**：数据模型/配置（`models.py`/`config.py`）、单步拼接与位点识别（`chem.py`）、片段库（`fragments.py`）、结构评估（`assess.py`）、SQLite 数据层（`db.py`）、逐层并行组合（`assembly.py`）、溯源/回放/导出（`provenance.py`）、命令行（`cli.py`）、示例片段与配置生成（`examples.py` + `scripts/make_examples.py`）。`python3 -m molassembly.cli demo --workdir /tmp/demo_test --layers 2 --workers 4 --force` 已由项目维护者端到端验证通过（片段→组合→评估→去重→查询→追溯回放→导出）；`python3 -m pip wheel --no-deps .` 可构建 `molassembly-0.2.0` wheel，安装后 `molassembly --help` 可用；`python3 -m pytest tests/ -q` 当前 **142 passed**。
+**已实现并经过集成验证（以代码为准）**：数据模型/配置（`models.py`/`config.py`）、单步拼接与位点识别（`chem.py`）、片段库（`fragments.py`）、结构评估（`assess.py`）、SQLite 数据层（`db.py`）、逐层并行组合（`assembly.py`）、溯源/回放/导出（`provenance.py`）、命令行（`cli.py`）、示例片段与配置生成（`examples.py` + `scripts/make_examples.py`）。`python3 -m molassembly.cli demo --workdir /tmp/demo_test --layers 2 --workers 4 --force` 已由项目维护者端到端验证通过（片段→组合→评估→去重→查询→追溯回放→导出）；`python3 -m pip wheel --no-deps .` 可构建 `molassembly-0.2.0` wheel，安装后 `molassembly --help` 可用；`python3 -m pytest tests/ -q` 当前 **143 passed**。
 
 **已知限制**：
 
