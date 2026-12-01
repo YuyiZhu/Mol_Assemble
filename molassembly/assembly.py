@@ -66,7 +66,6 @@ class FragmentPlan:
     """参与组合的片段的可枚举方案（attachment 对称类 + 延伸位点候选）。"""
 
     fragment_id: str
-    name: str
     n_sites: int
     attach_classes: list[SiteSpec] = field(default_factory=list)
     #: attach_atom_idx -> 下一代延伸位点候选（None 表示末端）
@@ -93,7 +92,6 @@ def _build_plans(library: FragmentLibrary, config: AssemblyConfig, fragment_ids:
             )
         plan = FragmentPlan(
             fragment_id=fid,
-            name=frag.name,
             n_sites=len(frag.sites),
             attach_classes=attach_classes,
             growth=growth,
@@ -244,9 +242,6 @@ def _worker_splice_chunk(task: dict) -> list[dict]:
                     "atom_sources_rle": atom_sources_to_json(sources),
                     "open_sites": new_open,
                     "junction_atoms": [int(splice.junction.parent_atom), int(splice.junction.fragment_atom)] if splice.junction else [],
-                    "junction": provenance._junction_to_dict(splice.junction),
-                    "torsion_deg": float(splice.torsion_deg),
-                    "vector_angle": float(splice.vector_angle),
                     "error": "",
                 }
             )
@@ -422,7 +417,6 @@ def _state_from_result(res: dict, *, key: int) -> dict:
         "site_fragment_atom": res["site_fragment_atom"],
         "site_fragment_h": res["site_fragment_h"],
         "junction_atoms": res.get("junction_atoms") or [],
-        "junction": res.get("junction"),
     }
 
 
@@ -475,6 +469,8 @@ def _build_job_tasks(
             if plan is None or not plan.attach_classes:
                 continue
             if terminal:
+                if not config.allow_terminal_monotopic and plan.n_sites < max(2, int(config.min_inner_sites)):
+                    continue
                 attach_classes = plan.attach_classes
                 growth_for = {site.atom_idx: [None] for site in attach_classes}
             else:
@@ -700,6 +696,13 @@ def run_assembly(
         ]
         if config.layers >= 1 and not candidates:
             raise ValueError("没有可参与组合的片段")
+        terminal_min_sites = 2 if not config.allow_terminal_monotopic else 1
+        terminal_ok = [fid for fid in candidates if plans[fid].n_sites >= terminal_min_sites]
+        if config.layers >= 1 and not terminal_ok:
+            raise ValueError(
+                f"没有可用作最外层的片段（allow_terminal_monotopic=False 时需要 >= "
+                f"{max(2, int(config.min_inner_sites))} 个位点）"
+            )
         if config.layers >= 2 and not inner_candidates:
             # 只有 >=2 层时才存在"内层"（1 层时片段就在最外层，允许单点端基）
             raise ValueError(

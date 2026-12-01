@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from molassembly.examples import DEFAULT_FRAGMENTS, make_example_library, write_examples  # noqa: E402
+from molassembly.examples import make_example_library, write_examples  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:

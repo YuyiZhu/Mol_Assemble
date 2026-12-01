@@ -156,6 +156,5 @@ def test_dedupe_from_exported_sdf(workdir):
     from molassembly.db import Database
 
     with Database(db) as d:
-        rec = d.list_products(kind="product", limit=1)[0]
-        rec_inchi = rec.inchi_key
+        d.list_products(kind="product", limit=1)
     assert cli.main(["dedupe", "--db", str(db), "--mol", str(out / "products.sdf"), "--json"]) == 0

@@ -8,7 +8,7 @@ import pytest
 
 from molassembly import provenance
 from molassembly.assembly import run_assembly
-from molassembly.config import AssemblyConfig, AssessConfig, CoreSpec, SpliceConfig
+from molassembly.config import AssemblyConfig, CoreSpec
 from molassembly.db import Database
 from molassembly.fragments import FragmentLibrary
 from molassembly.models import Kind
@@ -342,3 +342,54 @@ def test_config_json_ignores_removed_fields(tmp_path):
     })
     assert cfg.layers == 1
     assert not hasattr(cfg, "allow_multisite_atom")
+
+
+def test_allow_terminal_monotopic_false_requires_sites(tmp_path):
+    """allow_terminal_monotopic=False 时端基片段也必须有 >=2 个位点。"""
+    mol = __import__("rdkit").Chem.AddHs(__import__("rdkit").Chem.MolFromSmiles("c1ccccc1"))
+    from rdkit.Chem import AllChem
+
+    AllChem.EmbedMolecule(mol, randomSeed=17)
+    lib = FragmentLibrary()
+    benzene = lib.add_from_smiles("苯", "c1ccccc1")
+    mono = lib.add("苯基单点", mol, fragment_id="phenyl-mono", explicit_sites=[(0, 6)])
+
+    # True（默认）：单点端基可用
+    db1 = Database(tmp_path / "mono_ok.db")
+    try:
+        r = run_assembly(db1, lib, AssemblyConfig(
+            core=CoreSpec(core_id="bz", units=[benzene.fragment_id]),
+            layers=1, fragment_ids=[mono.fragment_id], n_workers=1, chunk_size=16,
+        ))
+        assert r.ok, r.error
+        assert r.stats["final_products"] >= 1
+    finally:
+        db1.close()
+
+    # False：只有单点片段 → 没有可用端基，应给出清晰错误
+    db2 = Database(tmp_path / "mono_bad.db")
+    try:
+        cfg = AssemblyConfig(
+            core=CoreSpec(core_id="bz", units=[benzene.fragment_id]),
+            layers=1, fragment_ids=[mono.fragment_id], n_workers=1, chunk_size=16,
+        )
+        cfg.allow_terminal_monotopic = False
+        r2 = run_assembly(db2, lib, cfg)
+        assert not r2.ok
+        assert "最外层" in r2.error
+    finally:
+        db2.close()
+
+    # False + 多位点端基（苯 6 位点）→ 正常
+    db3 = Database(tmp_path / "multi_ok.db")
+    try:
+        cfg3 = AssemblyConfig(
+            core=CoreSpec(core_id="bz", units=[benzene.fragment_id]),
+            layers=1, fragment_ids=[benzene.fragment_id], n_workers=1, chunk_size=16,
+        )
+        cfg3.allow_terminal_monotopic = False
+        r3 = run_assembly(db3, lib, cfg3)
+        assert r3.ok, r3.error
+        assert r3.stats["final_products"] >= 1
+    finally:
+        db3.close()

@@ -48,10 +48,6 @@ class SiteRef:
     atom_idx: int
     h_idx: int
 
-    def as_tuple(self) -> tuple[int, int]:
-        return (self.atom_idx, self.h_idx)
-
-
 @dataclass
 class OpenSite:
     """装配中间态上仍可用于继续延伸的开放位点。"""
@@ -59,10 +55,6 @@ class OpenSite:
     atom_idx: int
     h_idx: int
     side: str = ""  # "L" / "R"
-
-    def to_ref(self) -> SiteRef:
-        return SiteRef(self.atom_idx, self.h_idx)
-
 
 @dataclass
 class SiteSpec:
@@ -93,10 +85,6 @@ class FragmentSpec:
     created_at: str = ""
     updated_at: str = ""
     props: dict[str, Any] = field(default_factory=dict)
-
-    def site_refs(self) -> list[SiteRef]:
-        return [SiteRef(s.atom_idx, s.h_idx) for s in self.sites]
-
 
 @dataclass
 class AtomSource:
@@ -216,10 +204,6 @@ class ProductRecord:
 
     # -- 便捷属性 ----------------------------------------------------------
     @property
-    def is_final(self) -> bool:
-        return self.kind == Kind.PRODUCT.value
-
-    @property
     def total_score(self) -> float:
         return self.assessment.total_score if self.assessment else 0.0
 
@@ -228,10 +212,6 @@ class ProductRecord:
         """产物中来自片段库的单元数量（core 的组成单元也算）。"""
         return len({s.fragment_id for s in self.atom_sources})
 
-    def lineage_ids(self) -> list[int]:
-        """本节点直接引用的父节点 id 列表（当前线性链只有 1 个父节点）。"""
-        return [] if self.parent_id is None else [self.parent_id]
-
 
 @dataclass
 class InsertStats:
@@ -239,11 +219,6 @@ class InsertStats:
 
     inserted: int = 0
     duplicates: int = 0
-
-    def __iadd__(self, other: "InsertStats") -> "InsertStats":
-        self.inserted += other.inserted
-        self.duplicates += other.duplicates
-        return self
 
 
 # --------------------------------------------------------------------------- #

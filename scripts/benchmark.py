@@ -26,7 +26,6 @@ if str(ROOT) not in sys.path:
 
 from molassembly import __version__, chem, provenance  # noqa: E402
 from molassembly.assembly import run_assembly  # noqa: E402
-from molassembly.config import CoreSpec  # noqa: E402
 from molassembly.db import Database  # noqa: E402
 from molassembly.examples import DEMO_FRAGMENT_NAMES, default_demo_config, make_example_library  # noqa: E402
 from molassembly.fragments import FragmentLibrary  # noqa: E402
@@ -243,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    md = [f"# molassembly 性能基准数据（自动生成）", "", f"- 版本：v{__version__}",
+    md = ["# molassembly 性能基准数据（自动生成）", "", f"- 版本：v{__version__}",
           f"- 时间：{data['timestamp']}", f"- CPU 核数：{data['cpu_count']}",
           f"- layers={args.layers}, assess.relax={args.relax}", "",
           "## 微基准", "", "| 操作 | ms/op | ops/s | 样本数 |", "|---|---:|---:|---:|"]

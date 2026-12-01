@@ -168,16 +168,6 @@ def splice_config_from_dict(data: dict[str, Any] | None) -> SpliceConfig:
     return cfg
 
 
-def site_config_from_dict(data: dict[str, Any] | None) -> SiteConfig:
-    cfg = SiteConfig()
-    for k, v in _filter_fields(SiteConfig, data or {}).items():
-        if k == "elements" and isinstance(v, list):
-            cfg.elements = tuple(str(x) for x in v)
-        else:
-            setattr(cfg, k, v)
-    return cfg
-
-
 def core_spec_from_dict(data: dict[str, Any] | None) -> CoreSpec:
     data = data or {}
     cfg = CoreSpec(

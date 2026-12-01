@@ -15,18 +15,18 @@ from rdkit import Chem
 from .config import AssemblyConfig, CoreSpec
 from .fragments import FragmentLibrary
 
-#: 示例片段目录：(显示名, SMILES, 说明)
-DEFAULT_FRAGMENTS: list[tuple[str, str, str]] = [
-    ("苯", "c1ccccc1", "最常用的 π-共轭核心/连接单元（C–H 偶联，6 个对称位点）"),
-    ("吡啶", "c1ccncc1", "缺电子芳环，3 类不等价位点"),
-    ("噻吩", "c1ccsc1", "含硫五元芳环，2 类不等价位点"),
-    ("呋喃", "c1ccoc1", "含氧五元芳环，2 类不等价位点"),
-    ("联苯", "c1ccc(-c2ccccc2)cc1", "双芳环连接单元，链更长"),
-    ("萘", "c1ccc2ccccc2c1", "稠环芳烃，共平面片段"),
-    ("苯胺", "Nc1ccccc1", "N–H 偶联位点 + 芳环 C–H"),
-    ("苯酚", "Oc1ccccc1", "O–H 偶联位点 + 芳环 C–H"),
-    ("苯甲腈", "N#Cc1ccccc1", "吸电子取代基，调节能级"),
-    ("9H-芴", "C1c2ccccc2-c2ccccc21", "富电子桥连单元（C–H/CH2 位点）"),
+#: 示例片段目录：(显示名, SMILES)
+DEFAULT_FRAGMENTS: list[tuple[str, str]] = [
+    ("苯", "c1ccccc1"),
+    ("吡啶", "c1ccncc1"),
+    ("噻吩", "c1ccsc1"),
+    ("呋喃", "c1ccoc1"),
+    ("联苯", "c1ccc(-c2ccccc2)cc1"),
+    ("萘", "c1ccc2ccccc2c1"),
+    ("苯胺", "Nc1ccccc1"),
+    ("苯酚", "Oc1ccccc1"),
+    ("苯甲腈", "N#Cc1ccccc1"),
+    ("9H-芴", "C1c2ccccc2-c2ccccc21"),
 ]
 
 #: demo 默认使用的片段名（4 个 → layers=2 时约 2000 个最终产物，适合快速演示）
@@ -42,7 +42,7 @@ def make_example_library(
     """按名称构建示例片段库（3D 构象由 ETKDG 生成，确定性）。"""
     wanted = set(names) if names is not None else None
     lib = FragmentLibrary(seed=seed, site_config=site_config)
-    for name, smiles, _desc in DEFAULT_FRAGMENTS:
+    for name, smiles in DEFAULT_FRAGMENTS:
         if wanted is not None and name not in wanted:
             continue
         lib.add_from_smiles(name, smiles, source=f"examples:{smiles}")

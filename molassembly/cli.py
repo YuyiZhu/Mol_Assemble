@@ -28,9 +28,9 @@ from . import __version__
 from .assembly import run_assembly
 from .config import AssemblyConfig, CoreSpec, load_assembly_config
 from .db import Database
-from .examples import DEMO_FRAGMENT_NAMES, default_demo_config, make_example_library, write_examples
+from .examples import DEMO_FRAGMENT_NAMES, default_demo_config, write_examples
 from .fragments import FragmentLibrary
-from .models import Kind, Status
+from .models import Kind
 
 
 # --------------------------------------------------------------------------- #
@@ -659,6 +659,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="core 逐层 3D 分子组合 + SQLite 去重 + 结构评估 + 片段级可追溯",
     )
     parser.add_argument("--version", action="version", version=f"molassembly {__version__}")
+    parser.add_argument("--verbose", action="store_true", help="异常时打印完整 traceback")
     sub = parser.add_subparsers(dest="command", required=True)
 
     def add_db(p: argparse.ArgumentParser, default: str = "molassembly.db") -> None:

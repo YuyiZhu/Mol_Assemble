@@ -33,9 +33,7 @@ from .models import (
     ProductRecord,
     SiteRef,
     SiteSpec,
-    atom_sources_from_json,
     atom_sources_to_json,
-    open_sites_from_json,
 )
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -643,7 +641,6 @@ def export_sdf(
     path: str | Path,
     *,
     filters: dict | None = None,
-    include_molblock: bool = True,
     atom_maps: bool = True,
     atom_provenance: bool = True,
 ) -> int:
@@ -759,14 +756,3 @@ def depict_provenance_svg(record: ProductRecord, *, size: tuple[int, int] = (960
     return drawer.GetDrawingText()
 
 
-def fragment_legend(record: ProductRecord, library: FragmentLibrary | None = None) -> dict[str, str]:
-    """片段 id -> 可读名称映射（导出/可视化图例用）。"""
-    out: dict[str, str] = {}
-    for src in record.atom_sources:
-        if src.fragment_id in out:
-            continue
-        name = src.fragment_id
-        if library is not None and src.fragment_id in library:
-            name = library.get(src.fragment_id).name
-        out[src.fragment_id] = name
-    return out

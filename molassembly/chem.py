@@ -65,20 +65,6 @@ class SpliceResult:
     torsion_deg: float = 0.0
     error: str = ""
 
-    @property
-    def xa_final(self) -> int:
-        """parent 成键原子在最终分子中的索引。"""
-        if self.junction is None:
-            return -1
-        return self.junction.parent_atom
-
-    @property
-    def xb_final(self) -> int:
-        if self.junction is None:
-            return -1
-        return self.junction.fragment_atom
-
-
 # --------------------------------------------------------------------------- #
 # 基础工具
 # --------------------------------------------------------------------------- #
@@ -665,13 +651,11 @@ def splice_molecules(
         unit_a = normalize(vec_a)
         unit_b = normalize(vec_b)
 
-        # 1) 把 fragment 的 X–H 方向转到与 parent 的 X–H 反向平行
+        # 1) 把 fragment 的 X–H 方向转到与 parent 的 X–H 反向平行并平移到成键位置
         R = rotation_matrix(unit_b, -unit_a)
         target_xb = xa + unit_a * float(cfg.target_bond_length)
-        pts = np.asarray(fragment.GetConformer().GetPositions(), dtype=np.float64)
-        rotated = pts @ R.T
-        T = target_xb - rotated[fragment_site.atom_idx]
-        fragment.GetConformer().SetPositions(rotated + T)
+        T = target_xb - R @ xb
+        transform_coords(fragment, R, T)
 
         # 2) 绕新键轴二面角采样（降低初始位阻）
         torsion_deg = 0.0
