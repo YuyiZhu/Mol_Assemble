@@ -343,7 +343,7 @@ def render_tree(records: list[dict[str, Any]], max_children: int = 200) -> str:
 # --------------------------------------------------------------------------- #
 FOLDER_PURPOSE: list[tuple[str, str, str]] = [
     ("molassembly/", "核心 Python 包", "数据模型、拼接几何、片段库、结构评估、SQLite 数据层、并行组合引擎、溯源与 CLI；唯一需要参与构建/安装的代码目录"),
-    ("tests/", "pytest 测试", "158 个测试：单元测试 + 集成测试 + CLI 端到端 + 原仓库清理约束；离线、使用 tmp_path"),
+    ("tests/", "pytest 测试", "184 个测试：单元/集成测试 + CSV 流水线 + 核心自动提取 + CLI 端到端；离线、使用 tmp_path"),
     ("scripts/", "可执行脚本（不随包安装）", "示例片段生成（make_examples）、性能基准（benchmark）、本报告生成（build_report）"),
     ("examples/", "示例数据", "10 个示例片段的 JSON/3D .mol、单/双片段核心组装配置；demo 与文档命令直接使用"),
     ("examples/fragments/", "示例片段 3D 结构", "10 个 V2000 molblock 文件，文件名 = fragment_id.mol"),
@@ -366,6 +366,9 @@ FILE_PURPOSE: dict[str, str] = {
     "molassembly/config.py": "配置 dataclass：位点规则 SiteConfig、拼接 SpliceConfig、评估 AssessConfig、核心 CoreSpec、组合 AssemblyConfig；JSON 加载",
     "molassembly/chem.py": "单步 3D 拼接原语：分子加载/3D 化、X-H 位点识别、proper rotation（修复镜像 bug）、二面角采样、成键删 H、原子索引映射",
     "molassembly/fragments.py": "片段库 FragmentLibrary：从 SMILES/molblock/目录/JSON 构建、稳定 fragment_id、自动/显式位点、对称等价类、payload 序列化",
+    "molassembly/prep.py": "片段 3D 获取与两阶段优化：ETKDG 嵌入 -> 力场(MMFF94/UFF) -> 可选 xTB GFN2 半经验优化；外部 xtb 适配器、能量/版本元数据、失败回退",
+    "molassembly/pipeline.py": "CSV 片段提供流水线（状态机）：接收/校验/InChIKey 去重/3D 优化/入库；逐行状态持久化到 fragment_ingest_rows，支持增量批次、dry-run、overwrite",
+    "molassembly/core.py": "从片段库自动提取组合核心（无可用户 core CSV）：>=2 个 X-H 位点硬条件 + 多策略排序/打分，输出 assembly 配置",
     "molassembly/identity.py": "多语义分子唯一标识：InChI/InChIKey/canonical SMILES/去立体/去同位素/互变异构/RDKit MolHash/分子式；dedupe_key、identity_keys、same_molecule",
     "molassembly/assess.py": "结构评估：化学有效性硬失败、位阻(vdW 接触比)、平面性(芳环平面/junction 二面角)、可合成性(SA_Score/PAINS/Brenk)、四维评分与可选 MMFF 局部松弛",
     "molassembly/db.py": "SQLite 数据层：runs/fragments/products 三表、WAL、CRUD、批量插入、InChIKey 部分唯一索引去重、SMILES 兜底查重、lineage、stats、事务",
@@ -382,6 +385,9 @@ FILE_PURPOSE: dict[str, str] = {
     "tests/test_chem.py": "旋转矩阵 proper/手性保持、位点识别、拼接几何与原子映射、身份与 3D 构象无关",
     "tests/test_fragments.py": "片段库构建/稳定 ID/显式位点/2D 自动 3D/JSON 与 payload 往返",
     "tests/test_identity.py": "多语义标识：InChIKey/完整 InChI/立体/同位素/互变异构/连通性/MolHash 行为",
+    "tests/test_prep.py": "3D 获取：力场优化、fake xTB 适配器/能量与版本解析、回退/require_xtb、串行/并行一致、确定性",
+    "tests/test_pipeline.py": "CSV 增量导入状态机：校验/批内与跨库去重/READY/FAILED/DUPLICATE、dry-run、overwrite、report json、状态迁移",
+    "tests/test_core.py": "核心自动提取：特征/多策略排序/过滤无位点片段/配置生成/自动核心组合集成",
     "tests/test_assess.py": "评估：通过/拒绝场景、位阻/平面性/SA/PAINS/Brenk、junction 几何、MMFF 松弛、JSON/确定性/阈值边界",
     "tests/test_db.py": "数据库：建库/重开/WAL/外键、三类 CRUD、批量插入、部分唯一去重、SMILES 兜底、过滤分页、lineage、级联删除、事务",
     "tests/test_provenance.py": "原子来源/RLE、单双片段核心、装配链、回放重建与损坏检测、SDF/CSV/JSONL/SVG 导出",
@@ -391,6 +397,8 @@ FILE_PURPOSE: dict[str, str] = {
     "tests/test_original_repo.py": "原仓库清理约束：仅保留 examples/original_repo 输入片段；原型源码/预组合产物已删除；原片段可直接入库组合",
     # examples
     "examples/fragments.json": "10 个示例片段的完整定义（fragment_id/name/smiles/inchi_key/formula/molblock/source/sites）",
+    "examples/fragments.csv": "CSV 片段示例：name,smiles 两列（8 个片段），用于 fragments ingest 演示",
+    "examples/fragments_batch2.csv": "第二批 CSV 示例：含 1 个重复片段 + 2 个新片段，用于演示跨批次 InChIKey 去重",
     "examples/assembly.json": "单片段核心（苯）layers=2 组合配置",
     "examples/assembly_two_unit_core.json": "两片段核心（先按 joins 拼核心）layers=1 示例配置",
     # docs
@@ -402,6 +410,7 @@ FILE_PURPOSE: dict[str, str] = {
     "docs/04_benchmark_data.md": "scripts/benchmark.py 自动生成的基准数据表（Markdown）",
     "docs/04_benchmark_data.json": "基准原始数据（JSON：微基准/并行扩展/回放校验）",
     "docs/05_molecule_identity.md": "InChIKey 之外的唯一分子标识调研：候选方案对比、实测、多键策略、项目 identity 模块说明",
+    "docs/06_csv_pipeline.md": "CSV 片段提供流水线：状态机/增量去重/3D 获取（力场+xTB）/核心自动提取/完整上手示例",
     # 原仓库输入片段（源码不随项目分发）
     "examples/original_repo/mol.mol": "原仓库输入片段 A：苯 C6H6（12 原子、6 个位点）",
     "examples/original_repo/chain.mol": "原仓库输入片段 B：链状醚 C7H16O3（26 原子、7 个位点）",
@@ -425,6 +434,9 @@ MODULES: list[tuple[str, str]] = [
     ("chem", "单步 3D 拼接原语"),
     ("fragments", "片段库"),
     ("identity", "多语义分子唯一标识"),
+    ("prep", "片段 3D 获取与力场/xTB 优化"),
+    ("pipeline", "CSV 片段导入状态机"),
+    ("core", "核心自动提取"),
     ("assess", "结构评估"),
     ("db", "SQLite 数据层"),
     ("assembly", "逐层并行组合引擎"),
@@ -758,7 +770,15 @@ def chapter_overview(story: list[Any], meta: dict[str, Any]) -> None:
         ["④ 片段级可追溯", "原子级 AtomSource（+RLE）；装配树 parent/fragment/layer；replay 回放重建校验；SDF/CSV/JSONL/SVG 导出；原子 map 可视化", "provenance.py / models.py"],
     ]
     story.append(make_table(rows, [42 * mm, 100 * mm, 28 * mm]))
-    story.append(H2("1.2 关键指标（实测）"))
+    story.append(H2("1.2 扩展能力（v0.2.2）"))
+    for item in [
+        "CSV 增量片段提供流水线（状态机：接收→校验→InChIKey 去重→3D 获取→入库，逐行状态可审计）；",
+        "3D 获取两阶段优化：ETKDG -> 力场(MMFF94/UFF) -> 可选 xTB GFN2 半经验（xTB 外部依赖，缺失自动回退）；",
+        "无 core CSV 时从片段库自动提取核心（>=2 位点 + 芳香/刚性/位点丰富度启发式，支持多策略与人工指定）；",
+        "多套唯一分子标识（完整 InChI/SMILES/连通性/互变异构/MolHash）与 InChI 失败 SMILES 兜底去重。",
+    ]:
+        story.append(Paragraph(escape("• " + item), STY["bullet"]))
+    story.append(H2("1.3 关键指标（实测）"))
     rows = [
         ["指标", "数值", "来源"],
         ["代码规模", f"包代码 {meta['pkg_lines']} 行；测试 {meta['test_lines']} 行；中文文档 {meta['doc_lines']} 行", "本报告自动统计"],
@@ -878,6 +898,9 @@ def chapter_entry(story: list[Any], commands: list[dict[str, Any]]) -> None:
         ["cli trace", "provenance.format_lineage / verify_provenance / replay_product", "装配链展示与回放校验"],
         ["cli export", "provenance.export_sdf / export_csv / export_jsonl", "导出"],
         ["cli identify", "identity.identity_keys / dedupe_key / same_molecule", "多语义分子标识"],
+        ["cli fragments ingest", "pipeline.FragmentIngestor / prep.prepare_many", "CSV 校验→去重→3D→入库"],
+        ["cli core", "core.rank_core_candidates / pick_core / write_core_config", "自动提取核心"],
+        ["assembly --core-units auto", "core.pick_core（片段库）", "组合时自动选核心"],
     ]
     story.append(make_table(rows, [42 * mm, 78 * mm, 50 * mm]))
 
@@ -890,6 +913,7 @@ def chapter_data(story: list[Any]) -> None:
         ["runs", "run_id", "config_json, started_at, finished_at, status, stats_json", "每次组合运行的配置与统计快照（可复现）"],
         ["fragments", "fragment_id", "name, molblock(3D), smiles, inchi_key, formula, sites_json, source, props_json", "片段库注册表（未组合前的构建模块，不因组合消耗）"],
         ["products", "product_id；kind='product' 的 inchi_key 部分唯一", "kind/layer/parent_id/fragment_id/smiles/inchi_key/molblock/atom_sources_json/seed_json/score_total/assessment_json", "装配树节点：core 种子、arm 中间态、product 最终产物"],
+        ["fragment_ingest_rows", "(run_id,row_index)", "name/smiles_input/smiles/inchi_key/fragment_id/state/method/energy/error/history_json", "CSV 片段导入状态机逐行审计（schema v2）"],
     ]
     story.append(make_table(rows, [20 * mm, 38 * mm, 75 * mm, 48 * mm]))
     story.append(H2("6.2 去重与身份策略"))
@@ -934,7 +958,14 @@ def chapter_algorithms(story: list[Any]) -> None:
         ["综合", "validity/steric/planarity/synth 加权 total；pass/warn 阈值；可选 MMFF 局部松弛", "status=pass/warn/reject"],
     ]
     story.append(make_table(rows, [24 * mm, 96 * mm, 50 * mm]))
-    story.append(H2("7.4 片段级可追溯"))
+    story.append(H2("7.4 CSV 片段提供流水线（状态机）"))
+    story.append(code_block(
+        "CSV(smiles) -> RECEIVED -> VALIDATED -> {DUPLICATE | PREPARING -> READY | SKIPPED | FAILED}\n"
+        "  去重键 = InChIKey；先查 DB(fragments) 再查本批；每行状态/历史写入 fragment_ingest_rows\n"
+        "  3D: ETKDG -> FF(MMFF94/UFF) -> optional xTB(GFN2) ; xTB 缺失自动回退(require_xtb 则失败)\n"
+        "  入库: fragments.molblock(3D) + props['prep'](method/ff/energy/xtb_version/generated_at)"
+    ))
+    story.append(H2("7.5 片段级可追溯"))
     story.append(P(
         "每个产物原子记录 AtomSource(fragment_id, frag_atom_idx)，DB 中用 RLE JSON 压缩；"
         "每个节点记录 parent_id、fragment_id、连接位点、layer/depth 与装配树。"
@@ -1039,7 +1070,8 @@ def chapter_usage(story: list[Any]) -> None:
         ["JSON（推荐）", "fragments import --json", "records 含 molblock（建议 3D+显式 H）；sites 可省略（自动识别）或显式指定 [[atom,h],...]"],
         [".mol 目录", "fragments import --dir", "每个 .mol 一个片段、文件名即名称；必须有 3D 坐标（显式 H 可自动补）"],
         ["SMILES", "fragments build --name --smiles", "自动补 H + ETKDG 3D + MMFF；可用 --explicit-sites 指定 0-based (atom,h)"],
-        ["Python API", "FragmentLibrary.add/add_from_smiles", "可从 SDF/CSV/DataFrame 等任意来源批量导入并 save_json"],
+        ["CSV（推荐给批量/增量场景）", "fragments ingest --csv", "必需 smiles 列（可选 name/id）；自动 3D(力场/xTB)+InChIKey 去重+状态机审计"],
+        ["Python API", "FragmentLibrary.add/add_from_smiles / pipeline.ingest_csv", "可从 SDF/CSV/DataFrame 等任意来源批量导入并 save_json"],
     ]
     story.append(make_table(rows, [26 * mm, 52 * mm, 92 * mm]))
     story.append(H2("9.2 片段必须满足的化学/技术条件"))
@@ -1051,7 +1083,17 @@ def chapter_usage(story: list[Any]) -> None:
         "显式 sites 时 molblock 必须含显式 H（索引才对得上）；建议先 fragments show 查看自动识别结果",
     ]:
         story.append(Paragraph(escape("• " + item), STY["bullet"]))
-    story.append(H2("9.3 快速开始"))
+    story.append(H2("9.3 CSV 流程快速开始"))
+    story.append(code_block(
+        "python3 -m molassembly.cli init-db --db out/m.db\n"
+        "python3 -m molassembly.cli fragments ingest --db out/m.db --csv examples/fragments.csv --method auto\n"
+        "python3 -m molassembly.cli fragments ingest --db out/m.db --csv examples/fragments_batch2.csv  # 演示去重\n"
+        "python3 -m molassembly.cli core extract --db out/m.db --out out/core.json --layers 2\n"
+        "python3 -m molassembly.cli assembly run --db out/m.db --config out/core.json --workers 8\n"
+        "# 或: assembly run --db out/m.db --core-units auto --layers 2\n"
+        "# xTB 可用时: --method xtb --require-xtb（未安装则默认回退力场）"
+    ))
+    story.append(H2("9.4 快速开始（内置片段库）"))
     story.append(code_block(
         "# 0) 依赖：RDKit + numpy（本机 system python3 已安装）；安装 console script：\n"
         "python3 -m pip install -e . --no-deps\n"
@@ -1130,6 +1172,9 @@ def chapter_limits(story: list[Any]) -> None:
         "身份：默认 InChIKey 不合并互变异构、不区分构象；如需这些语义用 identity 模块的 tautomer/connectivity 模式，或扩展 DB 列。",
         "多合成路线：同一最终分子当前只保留首条路线（唯一索引去重）；如需保留全部路线，可新增 product_routes 表。",
         "立体化学：拼接产生的新立体中心若未显式指定，身份中按未指定处理；如需立体异构体库需在生成阶段枚举/指定。",
+        "3D 获取：每个片段当前只生成/保存单个 ETKDG 构象（力场/xTB 优化），不做构象系综；xTB 为外部可选程序，缺失时回退力场。",
+        "核心自动提取：当前只选单片段核心（>=2 位点 + 启发式排序）；两片段核心需手动配置 joins。",
+        "CSV 流水线：只从 SMILES 重建 3D；若已有高质量 3D 结构，用 fragments import --dir/JSON 导入更合适。",
         "原仓库清理：预组合产物与原型源码均已删除，不再随项目分发；仅保留两个输入片段在 examples/original_repo/，历史分析数据为删除前实测/上游快照。",
     ]
     for item in items:

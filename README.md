@@ -134,6 +134,7 @@ molecule_assemble/
 │   ├── 03_usage.md               # 详细使用指南
 │   ├── 04_benchmark.md           # 性能基准（方法学 + 实测）
 │   ├── 05_molecule_identity.md   # 多套分子唯一标识方案（调研 + 本项目落地）
+│   ├── 06_csv_pipeline.md        # CSV 片段提供流水线 / 3D 优化 / 核心自动提取
 │   ├── molassembly_技术报告.pdf  # 项目技术报告（PDF，由 scripts/build_report.py 生成）
 │   └── （04_benchmark_data.md / .json 由 scripts/benchmark.py 生成）
 ├── molassembly/
@@ -147,6 +148,9 @@ molecule_assemble/
 │   ├── assembly.py               # core 逐层扩张 / Phase L·R / 并行
 │   ├── provenance.py             # 原子来源 / 装配树 / 回放 / 导出
 │   ├── identity.py               # 多套唯一标识 / 多语义去重键（InChI/InChIKey/SMILES/连通性/互变异构/MolHash）
+│   ├── prep.py                   # 片段 3D 获取/两阶段优化（ETKDG + 力场 + 可选 xTB GFN2）
+│   ├── pipeline.py               # CSV 片段增量导入状态机 + 片段去重 + 3D 获取
+│   ├── core.py                   # 从片段库自动提取/推荐核心（core suggest/extract）
 │   ├── examples.py               # 示例片段库与示例配置生成
 │   ├── cli.py                    # 命令行入口
 │   └── __main__.py               # `python -m molassembly` 入口（等价 cli）
@@ -161,10 +165,15 @@ molecule_assemble/
 │   ├── test_config.py
 │   ├── test_identity.py
 │   ├── test_original_repo.py
+│   ├── test_prep.py
+│   ├── test_pipeline.py
+│   ├── test_core.py
 │   └── test_cli.py
 ├── examples/                     # 示例片段库（由 demo / scripts/make_examples.py 生成）
 │   ├── fragments/                # 10 个示例片段 .mol（苯/吡啶/噻吩/呋喃…）
 │   ├── fragments.json            # 片段库 JSON（3D molblock + 位点元数据）
+│   ├── fragments.csv             # 8 片段示例 CSV（name,smiles；CSV 流水线输入）
+│   ├── fragments_batch2.csv      # 第二批 CSV：1 重复 + 2 新片段（跨批去重演示）
 │   ├── assembly.json             # 单片段核心示例配置（layers=2）
 │   └── assembly_two_unit_core.json  # 两片段核心示例配置（layers=1）
 ├── scripts/
@@ -451,6 +460,33 @@ python3 -m molassembly.cli identify --smiles "c1ccccc1" --compare-smiles "C1=CC=
 | `identify` | 计算 InChI/InChIKey/SMILES/连通性/互变异构/MolHash 等多套标识，或对比两种语义 | `python3 -m molassembly identify --smiles "c1ccccc1" [--json] [--mode inchi_key] [--compare-smiles ...]` |
 | `fragments export` | 把 DB 中的片段注册表导出为 `fragments.json` | `... fragments export --db out/molassembly.db --out out/fragments.json [--ids a,b]` |
 | `fragments validate` | 校验片段可用于组合（组分/3D/位点数/核心/内层/端基） | `... fragments validate --db out/molassembly.db [--json] [--strict]` |
+| `fragments ingest` | CSV 片段增量导入（去重 + 3D 获取/优化） | `... fragments ingest --db out/molassembly.db --csv examples/fragments.csv [--method auto]` |
+| `fragments ingest-log` | 查看某次 CSV 导入的逐行状态 | `... fragments ingest-log --db out/molassembly.db --run-id <run_id> [--state READY]` |
+| `core suggest` / `core extract` | 推荐核心 / 生成 assembly 配置 | `... core suggest --db ... --top 5`；`... core extract --db ... --out out/core.json` |
+
+#### 3.11 CSV 片段提供流水线与自动核心
+
+```bash
+# 1) 建库 + 第一批 CSV 导入（状态机：校验→去重→3D 获取→READY）
+python3 -m molassembly.cli init-db --db out/molassembly.db
+python3 -m molassembly.cli fragments ingest --db out/molassembly.db --csv examples/fragments.csv
+
+# 2) 第二批 CSV（1 重复 + 2 新片段；演示跨批 InChIKey 去重）
+python3 -m molassembly.cli fragments ingest --db out/molassembly.db --csv examples/fragments_batch2.csv
+
+# 3) 查看导入批次与逐行状态（READY/DUPLICATE/FAILED/SKIPPED）
+python3 -m molassembly.cli fragments ingest-log --db out/molassembly.db --run-id <run_id>
+
+# 4) 从片段库自动推荐/生成核心配置
+python3 -m molassembly.cli core suggest --db out/molassembly.db --top 5
+python3 -m molassembly.cli core extract --db out/molassembly.db --out out/core.json --layers 2
+
+# 5) 用自动核心组合（或直接 assembly run --core-units auto）
+python3 -m molassembly.cli assembly run --db out/molassembly.db --config out/core.json
+python3 -m molassembly.cli assembly run --db out/molassembly.db --core-units auto --auto-core-strategy most-rings --layers 2
+```
+
+> 3D 优化默认 `--method auto`：检测到外部 xTB 则用 GFN2-xTB，否则回退力场（本机未装 xTB 时即走力场）；生产环境可 `--method xtb --require-xtb` 强制 xTB。CSV 必需 `smiles` 列（可选 `name`/`id` 列），重复片段按完整 InChIKey 去重；`--dry-run` 只演练、`--overwrite` 覆盖旧记录。详见 [docs/06_csv_pipeline.md](docs/06_csv_pipeline.md)。
 
 ---
 
@@ -504,6 +540,8 @@ with Database("demo_output/molassembly.db") as db:
 | `core` | `units`（1–2 片段）、`joins`、`open_sites` | 核心定义；`open_sites` 缺省自动选左右位点 |
 | 组合 | `layers=2`、`fragment_ids=None`、`min_inner_sites=2`、`allow_terminal_monotopic=True`、`growth_site_strategy="farthest"`、`max_products=None`、`max_states_per_layer=None`、`dedupe_against_db=True`、`assess_intermediates=False`、`store_rejected=False`、`store_intermediates=True`（`layers>0` 时必须）、`n_workers=0`、`chunk_size=64`、`run_id=""` | 组合语义/规模/并行/存储 |
 | `splice` | `target_bond_length=1.54`、`bond_type=1`、`sanitize=True`、`torsion_samples=24` | 单步拼接几何；`torsion_samples` 为绕新键轴二面角采样数（0/1 关闭）；删两个位点 H 与 proper rotation 为内部固定行为 |
+| `prep`（`PrepConfig`） | `method="auto"`（auto/ff/xtb/none）、`ff="MMFF"`、`seed=0xF00D`、`xtb_bin="xtb"`、`xtb_gfn="2"`、`xtb_extra_args=()`、`xtb_timeout_sec=900`、`require_xtb=False`、`n_workers=0` | 片段 3D 获取/两阶段优化：ETKDG→力场→xTB（可选 GFN2）；auto 在 xTB 不可用时回退力场 |
+| `ingest`（`IngestConfig`） | `smiles_col="smiles"`、`name_col="name"`、`id_col=""`、`limit=None`、`dry_run=False`、`overwrite=False`、`report_json=""`、`prep=PrepConfig()` | CSV 片段增量导入流水线（状态机/去重/3D 获取）；由 `fragments ingest` 使用 |
 | `site`（`SiteConfig`） | `elements=("C","N","O","S")`、`min_heavy_degree=1`、`include_aromatic=True`、`include_methyl=True`、`max_sites_per_fragment=64`、`bond_order_for_site=1` | **仅构建 `FragmentLibrary`/片段入库时使用；不在 assembly JSON 中**（旧 JSON `site` 段静默忽略）；片段 3D 生成 seed 属 `FragmentLibrary(seed=...)` |
 | `assess` | 位阻 `vdw_scale_clash=0.82`/`vdw_scale_severe=0.70`/`max_severe_clashes=0`；平面性 `aromatic_ring_rmsd_max=0.12`/`junction_dihedral_max=75`；可合成性 `max_sascore=6.5`/`reject_sascore=8.5`；评分 `weights`/`pass_score=0.62`；松弛 `relax=False`/`relax_max_iters=300`/`relax_radius=6.0` | 结构评估阈值与评分 |
 
@@ -545,10 +583,13 @@ python3 -m pytest tests/test_assembly.py -q
 python3 -m pytest tests/test_config.py -q
 python3 -m pytest tests/test_identity.py -q
 python3 -m pytest tests/test_original_repo.py -q
+python3 -m pytest tests/test_prep.py -q
+python3 -m pytest tests/test_pipeline.py -q
+python3 -m pytest tests/test_core.py -q
 python3 -m pytest tests/test_cli.py -q
 ```
 
-当前测试套件共 **158 个测试全部通过**（`python3 -m pytest tests/ -q`；collect 分项：chem 24 / assess 44 / db 26 / assembly 15 / provenance 12 / fragments 11 / cli 9 / config 6 / identity 9 / original_repo 2）。约定：测试离线、快速（单文件 < 30 s）、使用 `tmp_path`、不写项目目录外文件。
+当前测试套件共 **185 个测试全部通过**（`python3 -m pytest tests/ -q`；collect 分项：chem 24 / assess 44 / db 29 / assembly 15 / provenance 12 / fragments 11 / cli 12 / config 6 / identity 9 / original_repo 2 / prep 8 / pipeline 8 / core 5）。约定：测试离线、快速（单文件 < 30 s）、使用 `tmp_path`、不写项目目录外文件。
 
 **性能基准**（方法学与指标定义见 [docs/04_benchmark.md](docs/04_benchmark.md)；原始数据待 `docs/04_benchmark_data.md`）：
 
@@ -566,9 +607,9 @@ python3 scripts/benchmark.py --out docs/04_benchmark_data.md
 
 ## 项目状态与限制
 
-**已实现并经过集成验证（以代码为准）**：数据模型/配置（`models.py`/`config.py`）、单步拼接与位点识别（`chem.py`）、片段库（`fragments.py`）、**多套唯一标识/多语义去重键（`identity.py`）**、结构评估（`assess.py`）、SQLite 数据层（`db.py`，含 `existing_smiles` SMILES 兜底去重与索引）、逐层并行组合（`assembly.py`）、溯源/回放/导出（`provenance.py`）、命令行（`cli.py` + `__main__.py`，新增 `identify`/`fragments export`/`fragments validate`）、示例片段与配置生成（`examples.py` + `scripts/make_examples.py`）。
+**已实现并经过集成验证（以代码为准）**：数据模型/配置（`models.py`/`config.py`）、单步拼接与位点识别（`chem.py`）、片段库（`fragments.py`）、**CSV 片段提供流水线（`pipeline.py` 状态机 + `prep.py` 两阶段 3D + `core.py` 核心自动提取）**、多套唯一标识/多语义去重键（`identity.py`）、结构评估（`assess.py`）、SQLite 数据层（`db.py`，schema v2 + `existing_smiles` 兜底去重 + `fragment_ingest_rows`）、逐层并行组合（`assembly.py`，支持 `--core-units auto`）、溯源/回放/导出（`provenance.py`）、命令行（`cli.py` + `__main__.py`，新增 `identify`/`fragments ingest/ingest-log/export/validate`/`core suggest/extract`）、示例片段与配置生成（`examples.py` + `scripts/make_examples.py`）。
 
-本轮要点：**身份计算剔除 3D 构象/atom map**（InChI 不再因构象差异产生不同 key）；InChI 失败时最终产物跨 run 去重使用 canonical SMILES 兜底；**原仓库清理**：预组合产物与原型源码均已删除、不再随项目分发，仅保留两个输入片段于 `examples/original_repo/`（见「已知限制」）；`python3 -m molassembly.cli demo --workdir /tmp/demo_test --layers 2 --workers 4 --force` 已由项目维护者端到端验证通过（片段→组合→评估→去重→查询→追溯回放→导出，4568 拼接/2078 产物/570 arm）；`python3 -m pip wheel --no-deps .` 可构建 `molassembly-0.2.0` wheel，安装后 `molassembly --help` 可用；`python3 -m pytest tests/ -q` 当前 **158 passed**。
+本轮要点：**身份计算剔除 3D 构象/atom map**（InChI 不再因构象差异产生不同 key）；InChI 失败时最终产物跨 run 去重使用 canonical SMILES 兜底；**原仓库清理**：预组合产物与原型源码均已删除、不再随项目分发，仅保留两个输入片段于 `examples/original_repo/`（见「已知限制」）；**CSV 片段提供流水线**：增量导入状态机 + 片段级 InChIKey 去重 + ETKDG/力场/xTB 两阶段 3D（xTB 可选、auto 回退）+ `core suggest/extract` 自动核心 + `assembly run --core-units auto`；`python3 -m molassembly.cli demo --workdir /tmp/demo_test --layers 2 --workers 4 --force` 已由项目维护者端到端验证通过（片段→组合→评估→去重→查询→追溯回放→导出，4568 拼接/2078 产物/570 arm）；`python3 -m pip wheel --no-deps .` 可构建 `molassembly-0.2.0` wheel，安装后 `molassembly --help` 可用；`python3 -m pytest tests/ -q` 当前 **185 passed**。
 
 **已知限制**：
 
@@ -595,6 +636,7 @@ python3 scripts/benchmark.py --out docs/04_benchmark_data.md
 | [docs/03_usage.md](docs/03_usage.md) | 详细使用指南：完整 CLI 参考、配置、Python API、追溯/导出、排错 |
 | [docs/04_benchmark.md](docs/04_benchmark.md) | 性能基准：方法学、指标定义、环境、实测结果与数据文件说明（数字以实测为准） |
 | [docs/05_molecule_identity.md](docs/05_molecule_identity.md) | 多套分子唯一标识方案调研 + 本项目多语义去重策略（InChIKey 之外：完整 InChI/SMILES/连通性/互变异构/MolHash 等） |
+| [docs/06_csv_pipeline.md](docs/06_csv_pipeline.md) | CSV 片段提供流水线：状态机 + 3D 获取（力场/xTB 两阶段）+ 核心自动提取 |
 | [docs/molassembly_技术报告.pdf](docs/molassembly_技术报告.pdf) | 项目技术报告 PDF（由 `scripts/build_report.py` 生成） |
 
 ---

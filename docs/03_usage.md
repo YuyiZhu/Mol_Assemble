@@ -16,6 +16,7 @@
 | Python | 3.11+（推荐 3.13；开发环境为 3.13.5） |
 | 运行依赖 | `rdkit>=2025.9.3`、`numpy>=1.26` |
 | 测试依赖 | `pytest>=8` |
+| xTB（可选） | 外部程序 `xtb`（GFN2-xTB）；未安装时 `--method auto` 自动回退力场。xTB 是可选依赖，本项目不随包安装 |
 | 网络 | 不需要（离线可用） |
 
 ```bash
@@ -161,6 +162,8 @@ python3 -m molassembly.cli fragments validate --db out/molassembly.db
 python3 -m molassembly.cli fragments validate --db out/molassembly.db --json --strict
 ```
 
+> `fragments list` 表格新增 `3D(method/energy)` 列（如 `ff / -12.3` 或 `xtb / -15.1`），`fragments show` 展示 `props["prep"]` 元数据（method/力场/能量/xTB 版本/generated_at）；`fragments list --json` 中字段为 `prep`。
+
 ### 3.5 片段 JSON 结构
 
 `examples/fragments.json` 结构为 `{"fragments": [record, ...]}`，单条记录字段与 `FragmentSpec` 对应：
@@ -184,6 +187,78 @@ python3 -m molassembly.cli fragments validate --db out/molassembly.db --json --s
 ```
 
 > 位点 `atom_idx/h_idx` 都是**片段分子内 0-based 索引**。片段入库后其 `molblock` 应视为**不可变**（见 [02 §2.2](./02_improvement_plan.md#22-表结构与-dbpy-实际-ddl-对齐)）。
+
+### 3.6 CSV 片段批量导入、增量去重与 3D 优化
+
+当片段以 CSV 分批提供（只有 `smiles`，没有 3D/几何信息）时使用 `fragments ingest`：逐行进入状态机（接收→校验→去重→3D 获取/优化→入库），并把逐行状态与迁移历史写入 DB 的 `fragment_ingest_rows`（schema v2）。
+
+#### CSV 格式
+
+```csv
+name,smiles
+苯,c1ccccc1
+吡啶,c1ccncc1
+```
+
+- **必需**：`smiles` 列（列名可用 `--smiles-col` 指定；别名 `smiles/smi/canonical_smiles`）；
+- **可选**：`name` 列（显示名，可用 `--name-col` 指定）、自定义 `fragment_id` 列（`--id-col`）；
+- 空 `smiles` 行忽略；分隔符自动识别（CSV/TSV）；`examples/fragments.csv`（8 个片段）与 `examples/fragments_batch2.csv`（1 重复 + 2 新片段，用于演示跨批去重）可直接使用。
+
+#### 导入命令
+
+```bash
+# 第一批
+python3 -m molassembly.cli fragments ingest --db out/molassembly.db --csv examples/fragments.csv
+
+# 第二批（1 个重复 + 2 个新片段；重复按完整 InChIKey 判定为 DUPLICATE）
+python3 -m molassembly.cli fragments ingest --db out/molassembly.db --csv examples/fragments_batch2.csv
+
+# 常用选项（完整参数以 fragments ingest --help 为准）
+python3 -m molassembly.cli fragments ingest \
+    --db out/molassembly.db \
+    --csv examples/fragments.csv \
+    --method auto \
+    --ff MMFF \
+    --workers 4 \
+    --dry-run \
+    --overwrite \
+    --limit 10 \
+    --report-json out/ingest_report.json \
+    --fail-on-error \
+    --quiet
+
+| 参数 | 说明 |
+|---|---|
+| `--method {auto,ff,xtb,none}` | 3D 优化方法（默认 auto：xTB 可用则用，否则力场） |
+| `--ff {MMFF,UFF}` | 力场（默认 MMFF；无参数自动退 UFF） |
+| `--workers N` | 3D 优化并行进程数（0=自动） |
+| `--dry-run` | 只演练状态机，不写 fragments 表（行状态 SKIPPED） |
+| `--overwrite` | 重复片段用本次 3D 覆盖旧记录 |
+| `--limit N` | 只处理前 N 行（调试） |
+| `--report-json PATH` | 导入报告 JSON 输出路径 |
+| `--fail-on-error` | 存在 FAILED 行时退出码 1 |
+| `--quiet` | 不打印逐行进度 |
+
+# 处理历史：查看某次导入的逐行状态（READY/DUPLICATE/FAILED/SKIPPED）与迁移历史
+python3 -m molassembly.cli fragments ingest-log --db out/molassembly.db --run-id <run_id>
+python3 -m molassembly.cli fragments ingest-log --db out/molassembly.db --run-id <run_id> --state DUPLICATE --json
+```
+
+| 状态 | 含义 |
+|---|---|
+| `RECEIVED` / `VALIDATED` | 已读入 / SMILES 可解析且可算 InChIKey |
+| `DUPLICATE` | 与库中已有片段或本批已有片段同 InChIKey（终态；`--overwrite` 时仍会覆盖 3D） |
+| `PREPARING` / `READY` / `FAILED` | 生成/优化 3D 中 / 已入库 / 某步失败（`error` 记录原因） |
+| `SKIPPED` | `--dry-run` 演练（不写 fragments 表） |
+
+> 去重口径：**片段身份 = 完整 InChIKey**（`fragments.inchi_key`），跨批/批内均去重；与组合产物（`kind='product'`）的去重口径一致。
+
+#### xTB 依赖（可选）
+
+- `--method auto`（默认）：检测到外部 `xtb` 可执行文件则做 GFN2-xTB 优化，否则**回退力场**（本机未装 xTB 时即走力场）；
+- `--method ff`：只做 ETKDG + 力场优化（MMFF94，无参数退 UFF），记录 kcal/mol；
+- `--method xtb`：做 xTB；不可用/失败时默认回退力场，`--require-xtb` 时该行记为 FAILED（生产环境强制 xTB）；
+- 可配 `--xtb-bin` / `--xtb-gfn` / `--xtb-args`（如 `"--alpb water"`）；xTB 版本与能量写入 `fragments.props_json["prep"]`。
 
 ---
 
@@ -288,6 +363,10 @@ python3 -m molassembly.cli assembly run --db out/molassembly.db \
     --fragments examples/fragments.json \
     --core-units frag-4eeeb91f,frag-6fc03e72 --core-joins "0,0" \
     --layers 1
+
+# 自动核心：从片段库按策略选核心并直接组合
+python3 -m molassembly.cli assembly run --db out/molassembly.db \
+    --core-units auto --auto-core-strategy most-rings --layers 2
 ```
 
 | 参数 | 说明 |
@@ -295,7 +374,8 @@ python3 -m molassembly.cli assembly run --db out/molassembly.db \
 | `--config PATH` | 读取 JSON 配置 |
 | `--fragments PATH` | 片段库 JSON；不传则从 DB 读取 |
 | `--fragments-dir DIR` | 片段 .mol 目录 |
-| `--core-units id[,id]` | 核心片段（1 或 2 个） |
+| `--core-units id[,id]` | 核心片段（1 或 2 个）；传 `auto` 从片段库自动选择（见 §5.5） |
+| `--auto-core-strategy ...` | `--core-units auto` 时的策略：`auto/most-sites/most-rings/smallest` 或 `name:<子串>`/`fragment:<id>` |
 | `--core-joins "i,j"` | 两片段核心的拼接位点序号 |
 | `--layers N` | 每臂延伸层数（默认 2） |
 | `--fragment-ids a,b,c` | 参与组合的片段白名单 |
@@ -328,6 +408,37 @@ python3 -m molassembly.cli assembly run --db out/molassembly.db \
 - 单个候选拼接失败/评估异常 → 跳过并计数，不中断；
 - 重跑同一配置时，最终产物依赖 DB 去重（`dedupe_against_db`）避免重复；`core/arm` 中间态按设计允许跨 run 重复；
 - 当前未实现断点续跑（checkpoint/resume）：大任务建议先用 `--max-states/--max-products` 控制规模，或按层分批。
+
+---
+
+### 5.5 自动核心（core suggest / core extract / `--core-units auto`）
+
+没有单独 core 配置时，可从片段库自动提取核心：硬条件 **至少 2 个 X–H 位点**，再按策略排序。
+
+```bash
+# 推荐候选（表：位点数/对称类/环/可旋转键/评分/理由）；--json 输出机器可读
+python3 -m molassembly.cli core suggest --db out/molassembly.db --top 10
+python3 -m molassembly.cli core suggest --db out/molassembly.db --strategy most-rings --json
+
+# 生成可直接 assembly 的配置 JSON（单片段核心）
+python3 -m molassembly.cli core extract --db out/molassembly.db --out out/core.json --layers 2
+python3 -m molassembly.cli core extract --db out/molassembly.db --out out/core.json \
+    --strategy most-sites --fragment-ids all --core-id my-core
+
+# 用自动核心直接组合
+python3 -m molassembly.cli assembly run --db out/molassembly.db --config out/core.json
+python3 -m molassembly.cli assembly run --db out/molassembly.db --core-units auto --auto-core-strategy auto
+```
+
+| 策略 | 规则 |
+|---|---|
+| `auto`（默认） | 综合评分（位点数 + 对称类 + 芳香环 + 环数 − 可旋转键 − 规模惩罚） |
+| `most-sites` | 位点数优先 |
+| `most-rings` | 芳香/稠环优先 |
+| `smallest` | 分子量最小 |
+| `name:<子串>` / `fragment:<id>` | 人工指定（`--strategy` / `--auto-core-strategy` 均可） |
+
+> `core extract` 输出的 JSON 与手写 assembly 配置格式一致（`core.units/layers/fragment_ids/core_id`），可直接 `assembly run --config`。无合格候选时命令以清晰报错退出（退出码 1）。详见 [docs/06_csv_pipeline.md](./06_csv_pipeline.md)。
 
 ---
 
@@ -483,6 +594,12 @@ with Database("out/molassembly.db") as db:
     runs = db.list_runs(limit=5)
     run = db.get_run(runs[0]["run_id"])
 
+    # CSV 流水线：片段去重 + 导入状态（schema v2）
+    db.find_fragment_by_inchi_key("UHOVQNZJYSORNB-UHFFFAOYSA-N")
+    db.existing_fragment_inchi_keys(["UHOVQNZJYSORNB-UHFFFAOYSA-N"])
+    db.list_ingest_rows(run_id="<ingest_run_id>", state="READY")
+    db.ingest_row_stats("<ingest_run_id>")
+
     # 产物查询（DB API 支持 fragment_id / run_id / parent_id 等过滤）
     products = db.list_products(kind="product", layer=2, min_score=0.7,
                                 order_by="score_total", descending=True, limit=10)
@@ -581,6 +698,43 @@ print(identity.describe(mol))                   # formula/n_atoms/exact_mass/mw/
 
 > 语义模式：`inchi_key`（默认）、`inchi`、`smiles`、`connectivity`、`tautomer`、`molhash_tautomer`、`formula`（仅预筛）。所有函数对非法输入尽量返回空串而不抛异常；身份计算前会剔除 3D 构象与 atom map（只由 2D 图 + 显式立体标签决定）。详见 [docs/05_molecule_identity.md](./05_molecule_identity.md)。
 
+### 8.7 CSV 提供流水线 / 3D 优化 / 核心自动提取
+
+```python
+from molassembly.config import IngestConfig, PrepConfig
+from molassembly.pipeline import FragmentIngestor, ingest_csv, read_smiles_csv
+from molassembly import prep, core
+
+# 1) 配置并执行 CSV 导入（等价 fragments ingest）
+ingest_cfg = IngestConfig(
+    smiles_col="smiles",
+    name_col="name",
+    prep=PrepConfig(method="auto", ff="MMFF", n_workers=2),
+)
+report = ingest_csv(db, "examples/fragments.csv", ingest_cfg)
+print(report.run_id, report.added, report.duplicates, report.failed, report.summary())
+
+# 或显式构造执行器（复用片段库/进度回调）
+ingestor = FragmentIngestor(db, ingest_cfg)
+report2 = ingestor.run("examples/fragments_batch2.csv")
+rows = read_smiles_csv("examples/fragments.csv", ingest_cfg)  # [{row_index,name,smiles,...}]
+
+# 2) 片段 3D 获取/优化（单条/批量）
+res = prep.prepare_from_smiles("c1ccccc1", PrepConfig(method="ff", ff="MMFF"))
+print(res.ok, res.method, res.ff, res.energy, res.inchi_key)
+results = prep.prepare_many(["c1ccccc1", "c1ccncc1"], PrepConfig(method="ff", n_workers=2))
+print(prep.xtb_available(), prep.xtb_version())   # xTB 为可选外部依赖
+
+# 3) 核心自动提取
+frags = db.list_fragments(limit=None)
+candidates = core.rank_core_candidates(frags, strategy="auto", top=5)
+best = core.pick_core(frags, strategy="most-rings")
+cfg_dict = core.build_core_config(best, fragment_ids=None, layers=2)   # dict
+core.write_core_config(best, "out/core.json", layers=2)               # 写 JSON 文件
+```
+
+> `prepare_*` 返回 `PrepResult`（ok/molblock/method/ff/energy/xtb_energy/error 等）；`IngestReport` 汇总 `added/duplicates/failed/skipped`；`CoreCandidate` 含位点数/对称类/环/可旋转键/评分/理由。所有 API 与 CLI 共享配置对象，行为一致。
+
 ---
 
 ## 9. 单分子评估与去重检查
@@ -640,7 +794,7 @@ python3 -m molassembly identify --mol some.mol --compare-mol other.mol --json
 | `fragments list` | 列出片段 | `--db [--json]` |
 | `fragments show` | 片段详情 | `--db --id [--json]` |
 | `fragments delete` | 删除片段 | `--db --id` |
-| `assembly run` | 执行逐层组合 | `--db [--config] [--fragments] [--core-units] [--layers] [--workers] [--max-products] [--relax]` |
+| `assembly run` | 执行逐层组合 | `--db [--config] [--fragments] [--core-units id[,id] 或 auto] [--auto-core-strategy] [--layers] [--workers] [--max-products] [--relax]` |
 | `products list` | 查询节点 | `--db [--kind] [--layer] [--status] [--min-score] [--order-by] [--json]` |
 | `products show` | 节点详情 | `--db --id [--json]` |
 | `products update` | 更新状态 | `--db --id --status` |
@@ -655,6 +809,10 @@ python3 -m molassembly identify --mol some.mol --compare-mol other.mol --json
 | `identify` | 多套唯一标识/语义去重键/双分子对比 | `--smiles/--mol/--molblock [--mode] [--compare-smiles/--compare-mol] [--json]` |
 | `fragments export` | DB 片段注册表导出 JSON | `--db --out [--ids]` |
 | `fragments validate` | 片段可用性校验 | `--db [--json] [--strict]` |
+| `fragments ingest` | CSV 片段增量导入（状态机/去重/3D 优化） | `--db --csv FILE [--smiles-col] [--method] [--ff] [--workers] [--dry-run] [--overwrite] [--report-json] [--fail-on-error]` |
+| `fragments ingest-log` | 查看某次导入的逐行状态 | `--db --run-id RUN [--state] [--json]` |
+| `core suggest` | 推荐核心候选 | `--db [--strategy] [--top] [--json]` |
+| `core extract` | 自动选核心并生成 assembly 配置 | `--db --out [--strategy] [--fragment-ids] [--layers] [--core-id] [--json]` |
 | `demo` | 一键端到端演示 | `[--workdir] [--layers] [--workers] [--max-products] [--relax] [--force] [--quiet]` |
 
 > 通用：`--db` 默认 `molassembly.db`；`--version` 查看版本；`-h/--help` 查看子命令帮助。所有子命令都可用 `python3 -m molassembly <subcommand>` 等价调用（`__main__.py` 入口）。
@@ -666,7 +824,7 @@ python3 -m molassembly identify --mol some.mol --compare-mol other.mol --json
 | 退出码 | 含义 | 典型场景 |
 |---|---|---|
 | `0` | 成功 | 命令正常完成；`dedupe` 找到分子 |
-| `1` | 运行期错误/未找到 | `assembly run` 失败；`products/fragments show` 不存在；`dedupe` 未找到；`identify --mode` 键为空；`fragments validate --strict` 存在无效片段 |
+| `1` | 运行期错误/未找到 | `assembly run` 失败；`products/fragments show` 不存在；`dedupe` 未找到；`identify --mode` 键为空；`fragments validate --strict` 存在无效片段；`fragments ingest --fail-on-error` 存在 FAILED 行；`core` 无合格候选 |
 | `2` | 用法错误/参数缺失 | argparse 参数非法；`fragments import` 缺 `--json/--dir`；`assess` 缺输入；demo 工作目录非空且未加 `--force` |
 | `130` | 用户中断 | Ctrl-C |
 
@@ -721,5 +879,6 @@ CLI `export` 支持 `--layer/--status/--min-score`；更细的条件（`run_id`/
 | [`02_improvement_plan.md`](./02_improvement_plan.md) | 设计/配置/算法/数据库/溯源细节 |
 | [`04_benchmark.md`](./04_benchmark.md) | 性能基准方法学与实测 |
 | [`05_molecule_identity.md`](./05_molecule_identity.md) | 多套分子唯一标识方案调研 + 本项目 `identity` 模块 |
+| [`06_csv_pipeline.md`](./06_csv_pipeline.md) | CSV 片段提供流水线：状态机 + 3D 获取（力场/xTB）+ 核心自动提取 |
 | [`molassembly_技术报告.pdf`](./molassembly_技术报告.pdf) | 项目技术报告（PDF，由 `scripts/build_report.py` 生成） |
 | [`INTERFACES.md`](./INTERFACES.md) | 模块接口契约（权威） |

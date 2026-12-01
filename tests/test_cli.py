@@ -13,7 +13,9 @@ from molassembly.fragments import FragmentLibrary
 
 @pytest.fixture()
 def workdir(tmp_path):
-    return tmp_path / "cli"
+    path = tmp_path / "cli"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def test_init_db(workdir):
@@ -166,3 +168,95 @@ def test_package_main_entry_available():
 
     assert callable(entry.main)
     assert entry.main is cli.main
+
+
+# --------------------------------------------------------------------------- #
+# CSV 片段导入流水线 + 自动核心提取 CLI
+# --------------------------------------------------------------------------- #
+def _write_fragment_csv(path, rows):
+    import csv
+
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["name", "smiles"])
+        writer.writerows(rows)
+    return path
+
+
+def test_fragments_ingest_and_log_cli(workdir, capsys):
+    db = workdir / "ingest.db"
+    csv_path = _write_fragment_csv(
+        workdir / "batch.csv",
+        [("苯", "c1ccccc1"), ("吡啶", "c1ccncc1"), ("坏", "not-a-smiles")],
+    )
+    assert cli.main([
+        "fragments", "ingest", "--db", str(db), "--csv", str(csv_path),
+        "--method", "ff", "--workers", "1", "--quiet",
+    ]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["fragments", "list", "--db", str(db), "--json"]) == 0
+    out = capsys.readouterr().out
+    fragments = json.loads(out[out.index("["):])
+    assert len(fragments) == 2
+
+    from molassembly.db import Database
+
+    with Database(db, create=False) as d:
+        run_id = d.list_runs(limit=1)[0]["run_id"]
+        assert d.count_fragments() == 2
+    assert cli.main(["fragments", "ingest-log", "--db", str(db), "--run-id", run_id, "--json"]) == 0
+    log = json.loads(capsys.readouterr().out)
+    assert len(log) == 3
+    assert {row["state"] for row in log} == {"READY", "FAILED"}
+
+    # 第二次导入：重复 + 新片段
+    csv2 = _write_fragment_csv(workdir / "batch2.csv", [("旧苯", "c1ccccc1"), ("噻吩", "c1ccsc1")])
+    assert cli.main([
+        "fragments", "ingest", "--db", str(db), "--csv", str(csv2),
+        "--method", "ff", "--workers", "1", "--quiet",
+    ]) == 0
+    with Database(db, create=False) as d:
+        assert d.count_fragments() == 3
+
+
+def test_core_suggest_extract_and_auto_assembly(workdir, capsys):
+    db = workdir / "core.db"
+    csv_path = _write_fragment_csv(
+        workdir / "frags.csv",
+        [("苯", "c1ccccc1"), ("吡啶", "c1ccncc1"), ("噻吩", "c1ccsc1")],
+    )
+    assert cli.main([
+        "fragments", "ingest", "--db", str(db), "--csv", str(csv_path),
+        "--method", "ff", "--workers", "1", "--quiet",
+    ]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["core", "suggest", "--db", str(db), "--top", "3", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["n_candidates"] == 3
+    assert all(c["n_sites"] >= 2 for c in data["candidates"])
+
+    cfg_path = workdir / "core.json"
+    assert cli.main([
+        "core", "extract", "--db", str(db), "--out", str(cfg_path), "--layers", "1",
+    ]) == 0
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert len(cfg["core"]["units"]) == 1
+    assert cfg["layers"] == 1
+
+    assert cli.main([
+        "assembly", "run", "--db", str(db), "--core-units", "auto",
+        "--layers", "1", "--workers", "1", "--quiet",
+    ]) == 0
+    capsys.readouterr()
+
+
+def test_fragments_ingest_requires_smiles_column(workdir):
+    db = workdir / "bad.db"
+    path = workdir / "bad.csv"
+    path.write_text("name,other\n苯,c1ccccc1\n", encoding="utf-8")
+    assert cli.main([
+        "fragments", "ingest", "--db", str(db), "--csv", str(path),
+        "--method", "ff", "--workers", "1", "--quiet",
+    ]) == 1

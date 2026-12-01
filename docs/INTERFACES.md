@@ -240,3 +240,31 @@ SQLite 要求：
    历史分析文档中的相关测量值均标注"删除前实测"。
 5. **报告生成**：`scripts/build_report.py`（新增）自动采集文件结构/API/CLI/测试/基准，用 reportlab 生成
    `docs/molassembly_技术报告.pdf`（中文字体 WQY Zen Hei 子集嵌入，可复现）。
+
+## 10. CSV 片段流水线 / 3D 获取 / 核心自动提取（v0.2.2 增量）
+
+1. **`molassembly/prep.py`（3D 获取 + 两阶段优化）**
+   - `prepare_from_smiles(smiles, PrepConfig, *, seed=None) -> PrepResult`：ETKDG 3D + 力场（MMFF94/UFF）+ 可选 xTB；
+   - `prepare_many(smiles_list, PrepConfig, *, progress=None) -> list[PrepResult]`：按 `n_workers` 进程池并行；
+   - `optimize_with_ff` / `optimize_with_xtb` / `xtb_available` / `xtb_version`；
+   - `PrepResult`：`ok/smiles/inchi_key/molblock/formula/method/ff/ff_energy/xtb_energy/xtb_version/error/props`，`metadata()` 写入 `FragmentSpec.props["prep"]`；
+   - xTB 为外部可选程序；`require_xtb=False`（默认）失败回退力场，`True` 则该片段失败。
+2. **`molassembly/pipeline.py`（CSV 增量导入状态机）**
+   - 状态：`RECEIVED -> VALIDATED -> {DUPLICATE | PREPARING -> READY | SKIPPED | FAILED}`；`FAILED` 为终态；`TRANSITIONS` 显式声明；
+   - `FragmentIngestor(db, IngestConfig, library=None).run(csv_path)`、`ingest_csv(...)`、`read_smiles_csv(...)`、`IngestReport`；
+   - 去重键 = 完整标准 InChIKey；先查 DB（`existing_fragment_inchi_keys`）再查本批次；`overwrite=True` 时刷新已有片段的 3D/props；
+   - 每行状态与 history 持久化到 `fragment_ingest_rows`；每次导入复用 `runs`（`config.kind="fragment_ingest"`）。
+3. **`molassembly/core.py`（无 core CSV 时自动提取核心）**
+   - 硬条件：`len(fragment.sites) >= 2`；
+   - 策略：`auto/most-sites/most-rings/smallest/name:<子串>/fragment:<id>`；`rank_core_candidates` / `pick_core` / `build_core_config` / `write_core_config`；
+   - 自动核心当前为**单片段核心**；两片段核心仍用 `CoreSpec(units=[id1,id2], joins=[(site_i,site_j)])` 手动配置。
+4. **配置**：`PrepConfig`（method/ff/seed/xtb_bin/xtb_gfn/xtb_extra_args/xtb_timeout_sec/require_xtb/n_workers）、
+   `IngestConfig`（smiles_col/name_col/id_col/limit/dry_run/overwrite/report_json/prep）。
+5. **DB schema v2**：新增 `fragment_ingest_rows(run_id,row_index,name,smiles_input,smiles,inchi_key,fragment_id,
+   state,method,energy,error,history_json,created_at,updated_at)`；新增 `find_fragment_by_inchi_key`、
+   `existing_fragment_inchi_keys`、`upsert_ingest_row`、`list_ingest_rows`、`ingest_row_stats`。
+   `create=True` 打开旧库时幂等建表并升级 `PRAGMA user_version=2`。
+6. **CLI**：`fragments ingest|ingest-log`、`core suggest|extract`、`assembly run --core-units auto [--auto-core-strategy ...]`；
+   `fragments list/show` 展示 `props["prep"]` 3D 元数据。
+7. **示例数据**：`examples/fragments.csv`、`examples/fragments_batch2.csv`（演示跨批次去重）。
+8. **测试**：新增 `tests/test_prep.py`、`tests/test_pipeline.py`、`tests/test_core.py`，并扩展 db/cli 测试；总计 184 passed。

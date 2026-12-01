@@ -28,10 +28,10 @@
 
 Schema 与迁移
 -------------
-* 版本号存于 ``PRAGMA user_version``（当前为 :data:`SCHEMA_VERSION`，值为 1）。
+* 版本号存于 ``PRAGMA user_version``（当前为 :data:`SCHEMA_VERSION`，值为 2；v2 新增片段导入状态表）。
 * ``create=True``（默认）幂等建表/建索引，已有数据库直接复用（不会清空数据）；
   ``create=False`` 要求文件已存在且 schema 版本匹配，否则抛异常。
-* 表：``runs`` / ``fragments`` / ``products``；``products`` 上按
+* 表：``runs`` / ``fragments`` / ``products`` / ``fragment_ingest_rows``（片段 CSV 导入状态机）；``products`` 上按
   ``kind``/``layer``/``status``/``parent_id``/``fragment_id``/``score_total``/``formula``/``run_id``
   建普通索引，``inchi_key`` 建上述部分唯一索引。
 * ``products.parent_id`` 外键指向 ``products.product_id``（默认 NO ACTION）；
@@ -87,7 +87,7 @@ from .models import (
 # --------------------------------------------------------------------------- #
 # 常量
 # --------------------------------------------------------------------------- #
-SCHEMA_VERSION: int = 1
+SCHEMA_VERSION: int = 2
 """当前数据库 schema 版本（存于 ``PRAGMA user_version``）。"""
 
 _IN_CHUNK_SIZE: int = 500
@@ -320,9 +320,30 @@ _SCHEMA_SQL: tuple[str, ...] = (
     # 极少数无法生成 InChIKey 的结构用 canonical SMILES 作为跨 run 去重兜底
     "CREATE INDEX IF NOT EXISTS idx_products_smiles ON products (smiles)",
     "CREATE INDEX IF NOT EXISTS idx_fragments_inchi_key ON fragments (inchi_key)",
+    # 片段 CSV 导入流水线：逐行状态机审计（run_id 复用 runs 表记录）
+    """
+    CREATE TABLE IF NOT EXISTS fragment_ingest_rows (
+        run_id       TEXT    NOT NULL,
+        row_index    INTEGER NOT NULL,
+        name         TEXT    NOT NULL DEFAULT '',
+        smiles_input TEXT    NOT NULL DEFAULT '',
+        smiles       TEXT    NOT NULL DEFAULT '',
+        inchi_key    TEXT    NOT NULL DEFAULT '',
+        fragment_id  TEXT,
+        state        TEXT    NOT NULL DEFAULT 'RECEIVED',
+        method       TEXT    NOT NULL DEFAULT '',
+        energy       REAL,
+        error        TEXT    NOT NULL DEFAULT '',
+        history_json TEXT    NOT NULL DEFAULT '[]',
+        created_at   TEXT    NOT NULL DEFAULT '',
+        updated_at   TEXT    NOT NULL DEFAULT '',
+        PRIMARY KEY (run_id, row_index)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_ingest_rows_run ON fragment_ingest_rows (run_id, state)",
 )
 
-_TABLE_NAMES: tuple[str, ...] = ("runs", "fragments", "products")
+_TABLE_NAMES: tuple[str, ...] = ("runs", "fragments", "products", "fragment_ingest_rows")
 
 
 # --------------------------------------------------------------------------- #
@@ -606,9 +627,10 @@ class Database:
                 f"数据库 schema 版本 {version} 高于当前代码支持的 {SCHEMA_VERSION}，"
                 f"请升级 molassembly: {self.path}"
             )
+        placeholders = ", ".join("?" for _ in _TABLE_NAMES)
         rows = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' "
-            "AND name IN ('runs', 'fragments', 'products')"
+            f"SELECT name FROM sqlite_master WHERE type='table' AND name IN ({placeholders})",
+            list(_TABLE_NAMES),
         ).fetchall()
         found = {str(row[0]) for row in rows}
         missing = set(_TABLE_NAMES) - found
@@ -797,6 +819,136 @@ class Database:
     def count_fragments(self) -> int:
         """片段总数。"""
         return int(self._c().execute("SELECT COUNT(*) FROM fragments").fetchone()[0])
+
+    def find_fragment_by_inchi_key(self, inchi_key: str) -> FragmentSpec | None:
+        """按 InChIKey 查找片段（CSV 增量导入的旧片段去重入口）。
+
+        同一结构只应入库一次；若历史上存在多个同 key 记录（旧数据），返回最近更新的一条。
+        空 key 返回 ``None``。
+        """
+        if not inchi_key:
+            return None
+        row = self._c().execute(
+            "SELECT * FROM fragments WHERE inchi_key = ? ORDER BY updated_at DESC LIMIT 1",
+            (str(inchi_key),),
+        ).fetchone()
+        return None if row is None else _fragment_from_row(row)
+
+    def existing_fragment_inchi_keys(self, keys: Iterable[str]) -> set[str]:
+        """批量判断哪些片段 InChIKey 已入库（分块 IN 查询；忽略空串）。"""
+        unique_keys = [key for key in dict.fromkeys(str(k) for k in keys) if key]
+        if not unique_keys:
+            return set()
+        conn = self._c()
+        found: set[str] = set()
+        chunk_size = max(1, int(_IN_CHUNK_SIZE))
+        for start in range(0, len(unique_keys), chunk_size):
+            chunk = unique_keys[start : start + chunk_size]
+            placeholders = ", ".join("?" for _ in chunk)
+            sql = f"SELECT inchi_key FROM fragments WHERE inchi_key IN ({placeholders})"
+            found.update(
+                str(row[0]) for row in conn.execute(sql, chunk).fetchall() if row[0]
+            )
+        return found
+
+    # ------------------------------------------------------------------ #
+    # 片段 CSV 导入状态机（fragment_ingest_rows）
+    # ------------------------------------------------------------------ #
+    def upsert_ingest_row(self, run_id: str, row: Mapping[str, Any]) -> None:
+        """写入/更新一条片段导入流水线状态（以 ``(run_id, row_index)`` 为主键）。"""
+        if not run_id:
+            raise ValueError("run_id 不能为空")
+        if "row_index" not in row:
+            raise ValueError("ingest row 缺少 row_index")
+        now = utcnow_str()
+        params = {
+            "run_id": str(run_id),
+            "row_index": int(row["row_index"]),
+            "name": str(row.get("name") or ""),
+            "smiles_input": str(row.get("smiles_input") or ""),
+            "smiles": str(row.get("smiles") or ""),
+            "inchi_key": str(row.get("inchi_key") or ""),
+            "fragment_id": row.get("fragment_id"),
+            "state": str(row.get("state") or "RECEIVED"),
+            "method": str(row.get("method") or ""),
+            "energy": (None if row.get("energy") is None else float(row["energy"])),
+            "error": str(row.get("error") or ""),
+            "history_json": _json_dumps(list(row.get("history") or [])),
+            "created_at": str(row.get("created_at") or now),
+            "updated_at": str(row.get("updated_at") or now),
+        }
+        self._c().execute(
+            """
+            INSERT INTO fragment_ingest_rows (
+                run_id, row_index, name, smiles_input, smiles, inchi_key, fragment_id,
+                state, method, energy, error, history_json, created_at, updated_at
+            ) VALUES (
+                :run_id, :row_index, :name, :smiles_input, :smiles, :inchi_key, :fragment_id,
+                :state, :method, :energy, :error, :history_json, :created_at, :updated_at
+            )
+            ON CONFLICT(run_id, row_index) DO UPDATE SET
+                name         = excluded.name,
+                smiles_input = excluded.smiles_input,
+                smiles       = excluded.smiles,
+                inchi_key    = excluded.inchi_key,
+                fragment_id  = excluded.fragment_id,
+                state        = excluded.state,
+                method       = excluded.method,
+                energy       = excluded.energy,
+                error        = excluded.error,
+                history_json = excluded.history_json,
+                updated_at   = excluded.updated_at
+            """,
+            params,
+        )
+
+    def list_ingest_rows(
+        self,
+        run_id: str,
+        *,
+        state: str | None = None,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """按行号升序列出某次导入的运行状态记录。"""
+        sql = "SELECT * FROM fragment_ingest_rows WHERE run_id = ?"
+        params: list[Any] = [str(run_id)]
+        if state is not None:
+            sql += " AND state = ?"
+            params.append(str(state))
+        sql += " ORDER BY row_index ASC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        rows = self._c().execute(sql, params).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            out.append(
+                {
+                    "run_id": str(row["run_id"]),
+                    "row_index": int(row["row_index"]),
+                    "name": str(row["name"]),
+                    "smiles_input": str(row["smiles_input"]),
+                    "smiles": str(row["smiles"]),
+                    "inchi_key": str(row["inchi_key"]),
+                    "fragment_id": row["fragment_id"],
+                    "state": str(row["state"]),
+                    "method": str(row["method"]),
+                    "energy": row["energy"],
+                    "error": str(row["error"]),
+                    "history": _parse_json_dict(row["history_json"]) if False else json.loads(row["history_json"] or "[]"),
+                    "created_at": str(row["created_at"]),
+                    "updated_at": str(row["updated_at"]),
+                }
+            )
+        return out
+
+    def ingest_row_stats(self, run_id: str) -> dict[str, int]:
+        """某次导入按状态计数（``{state: count}``，JSON 友好）。"""
+        rows = self._c().execute(
+            "SELECT state, COUNT(*) FROM fragment_ingest_rows WHERE run_id = ? GROUP BY state",
+            (str(run_id),),
+        ).fetchall()
+        return {str(row[0]): int(row[1]) for row in rows}
 
     # ------------------------------------------------------------------ #
     # runs

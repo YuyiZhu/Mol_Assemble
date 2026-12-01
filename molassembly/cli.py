@@ -26,7 +26,7 @@ from typing import Any, Sequence
 
 from . import __version__
 from .assembly import run_assembly
-from .config import AssemblyConfig, CoreSpec, load_assembly_config
+from .config import AssemblyConfig, CoreSpec, IngestConfig, PrepConfig, load_assembly_config
 from .db import Database
 from .examples import DEMO_FRAGMENT_NAMES, default_demo_config, write_examples
 from .fragments import FragmentLibrary
@@ -196,16 +196,24 @@ def cmd_fragments_list(args: argparse.Namespace) -> int:
                 "fragment_id": f.fragment_id, "name": f.name, "smiles": f.smiles,
                 "inchi_key": f.inchi_key, "formula": f.formula, "n_atoms": f.n_atoms,
                 "n_sites": len(f.sites), "source": f.source,
+                "prep": f.props.get("prep", {}),
+                "ingest_run_id": f.props.get("ingest_run_id", ""),
             }
             for f in frags
         ])
         return 0
-    rows = [
-        [f.fragment_id, f.name, f.smiles, f.formula, str(len(f.sites)), f.source[:28]]
-        for f in frags
-    ]
+    rows = []
+    for f in frags:
+        prep = f.props.get("prep") or {}
+        method = str(prep.get("method") or "-")
+        energy = prep.get("ff_energy_kcal") if method != "xtb" else prep.get("xtb_energy_eh")
+        energy_text = f"{float(energy):.2f}" if isinstance(energy, (int, float)) else "-"
+        rows.append([
+            f.fragment_id, f.name, f.smiles, f.formula, str(len(f.sites)),
+            f"{method}/{energy_text}", f.source[:24],
+        ])
     print(f"共 {len(frags)} 个片段")
-    print(_table(rows, ["fragment_id", "name", "smiles", "formula", "sites", "source"]))
+    print(_table(rows, ["fragment_id", "name", "smiles", "formula", "sites", "3D(method/energy)", "source"]))
     return 0
 
 
@@ -229,6 +237,8 @@ def cmd_fragments_show(args: argparse.Namespace) -> int:
                  "symmetry_rank": s.symmetry_rank}
                 for s in frag.sites
             ],
+            "prep": frag.props.get("prep", {}),
+            "props": frag.props,
         })
         return 0
     print(f"fragment_id : {frag.fragment_id}")
@@ -237,6 +247,10 @@ def cmd_fragments_show(args: argparse.Namespace) -> int:
     print(f"inchi_key   : {frag.inchi_key}")
     print(f"formula     : {frag.formula}   atoms={frag.n_atoms} (heavy={frag.n_heavy_atoms})")
     print(f"source      : {frag.source}")
+    prep = frag.props.get("prep") or {}
+    if prep:
+        print("3D 优化     : " + ", ".join(f"{k}={v}" for k, v in prep.items() if k not in ("generated_at",)))
+        print(f"generated_at: {prep.get('generated_at', '')}")
     rows = [
         [str(s.atom_idx), str(s.h_idx), s.element, str(s.heavy_degree),
          "yes" if s.aromatic else "no", str(s.symmetry_rank)]
@@ -354,6 +368,193 @@ def cmd_fragments_validate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _ingest_progress_printer(enabled: bool):
+    """CSV 导入流水线进度打印。"""
+
+    def printer(payload: dict) -> None:
+        if not enabled:
+            return
+        event = payload.get("event")
+        if event == "ingest_start":
+            print(f"[导入] run_id={payload['run_id']} csv={payload['csv']} 行数={payload['n_rows']}")
+        elif event == "validated":
+            print(f"  校验完成：{payload['validated']} 行通过")
+        elif event == "deduped":
+            print(f"  去重完成：重复/已存在 {payload['duplicate']} 行；待获取 3D {payload['to_prepare']} 行")
+        elif event == "prep_progress":
+            tail = f" ({str(payload.get('error'))[:80]})" if not payload.get("ok") else ""
+            print(
+                f"  [{payload['done']}/{payload['total']}] {payload['smiles']} -> "
+                f"{payload['method'] or ('FAILED' if not payload.get('ok') else '')}{tail}"
+            )
+        elif event == "ingest_finish":
+            print(
+                f"[完成] 新增 {payload['added']} / 重复 {payload['duplicates']} / "
+                f"失败 {payload['failed']} / 跳过 {payload['skipped']}，用时 {payload['elapsed_sec']}s"
+            )
+
+    return printer
+
+
+def cmd_fragments_ingest(args: argparse.Namespace) -> int:
+    """从 CSV 增量导入片段：校验 → 数据库去重 → 3D 获取（力场+可选 xTB）→ 入库。"""
+    from .pipeline import FragmentIngestor
+
+    prep_cfg = PrepConfig(
+        method=args.method,
+        ff=args.ff,
+        seed=args.seed,
+        xtb_bin=args.xtb_bin,
+        xtb_gfn=args.xtb_gfn,
+        xtb_extra_args=tuple(args.xtb_args.split()) if args.xtb_args else (),
+        require_xtb=args.require_xtb,
+        n_workers=args.workers,
+    )
+    config = IngestConfig(
+        smiles_col=args.smiles_col,
+        name_col=args.name_col,
+        id_col=args.id_col,
+        limit=args.limit,
+        dry_run=args.dry_run,
+        overwrite=args.overwrite,
+        report_json=args.report_json,
+        prep=prep_cfg,
+    )
+    from . import prep as prep_mod
+
+    if args.method in ("auto", "xtb"):
+        if prep_mod.xtb_available(args.xtb_bin):
+            print(f"[xTB] 检测到 {args.xtb_bin}，版本 {prep_mod.xtb_version(args.xtb_bin) or '?'}（GFN{args.xtb_gfn}）")
+        else:
+            hint = "将直接失败" if args.require_xtb else "将回退为力场优化（MMFF/UFF）"
+            print(f"[xTB] 未检测到 {args.xtb_bin!r}：{hint}")
+    db = _open_db(args.db)
+    try:
+        library = _library_from_db(db)
+        report = FragmentIngestor(db, config, library=library).run(
+            args.csv, progress=_ingest_progress_printer(not args.quiet)
+        )
+    finally:
+        db.close()
+
+    print(f"\n导入报告 run_id={report.run_id}")
+    print(
+        f"  总行数 {report.n_rows} | 新增 {report.added} | 重复 {report.duplicates} | "
+        f"失败 {report.failed} | 跳过 {report.skipped}"
+    )
+    if report.prep_summary:
+        print(f"  3D 优化方法分布：{report.prep_summary}")
+    rows = report.rows[:40]
+    table_rows = [
+        [
+            str(r.row_index), r.state, r.fragment_id or "-", r.name,
+            (r.smiles or r.smiles_input)[:36], r.method or "-",
+            f"{r.energy:.4f}" if r.energy is not None else "-",
+            (r.error or "")[:40],
+        ]
+        for r in rows
+    ]
+    if table_rows:
+        print(_table(table_rows, ["row", "state", "fragment_id", "name", "smiles", "method", "energy", "error"]))
+    if len(report.rows) > len(rows):
+        print(f"… 其余 {len(report.rows) - len(rows)} 行见 fragment_ingest_rows / --json 报告")
+    if args.fail_on_error and report.failed:
+        return 1
+    return 0
+
+
+def cmd_fragments_ingest_log(args: argparse.Namespace) -> int:
+    """查看某次 CSV 导入的逐行状态机记录（fragment_ingest_rows）。"""
+    db = _open_db(args.db, create=False)
+    try:
+        rows = db.list_ingest_rows(args.run_id, state=args.state)
+    finally:
+        db.close()
+    if args.json:
+        _print_json(rows)
+        return 0
+    table = [
+        [
+            str(r["row_index"]), r["state"], r["fragment_id"] or "-", r["name"],
+            (r["smiles"] or r["smiles_input"])[:38], r["method"] or "-",
+            f"{r['energy']:.4f}" if r["energy"] is not None else "-",
+            (r["error"] or "")[:36],
+        ]
+        for r in rows
+    ]
+    print(_table(table, ["row", "state", "fragment_id", "name", "smiles", "method", "energy", "error"]))
+    return 0
+
+
+def _db_fragments_for_core(db) -> list:
+    return db.list_fragments(limit=None)
+
+
+def cmd_core_suggest(args: argparse.Namespace) -> int:
+    """从片段库中按策略推荐可用于组合的核心片段（不提供 core CSV 时使用）。"""
+    from . import core
+
+    db = _open_db(args.db, create=False)
+    try:
+        fragments = _db_fragments_for_core(db)
+    finally:
+        db.close()
+    ranked = core.rank_core_candidates(fragments, strategy=args.strategy, top=args.top)
+    if args.json:
+        _print_json({"n_candidates": len(ranked), "candidates": [c.to_dict() for c in ranked]})
+        return 0 if ranked else 1
+    if not ranked:
+        print("没有满足条件的核心候选（需要 >=2 个 X–H 位点）", file=sys.stderr)
+        return 1
+    rows = []
+    for i, c in enumerate(ranked, 1):
+        rows.append([
+            str(i), c.fragment_id, c.name, c.smiles[:32], str(c.n_sites), str(c.n_site_classes),
+            str(c.n_aromatic_rings), str(c.rotatable_bonds), f"{c.mw:.1f}", f"{c.score:.3f}",
+            ",".join(c.reasons[:4]),
+        ])
+    print(f"core 候选（strategy={args.strategy}）：")
+    print(_table(rows, ["#", "fragment_id", "name", "smiles", "sites", "classes", "arom_rings", "rot_bonds", "mw", "score", "reasons"]))
+    return 0
+
+
+def cmd_core_extract(args: argparse.Namespace) -> int:
+    """从片段库自动提取核心并生成可直接用于 assembly 的 JSON 配置。"""
+    from . import core
+
+    db = _open_db(args.db, create=False)
+    try:
+        fragments = _db_fragments_for_core(db)
+    finally:
+        db.close()
+    candidate = core.pick_core(fragments, strategy=args.strategy)
+    fragment_ids = None
+    if args.fragment_ids and args.fragment_ids.strip().lower() != "all":
+        fragment_ids = [x.strip() for x in args.fragment_ids.split(",") if x.strip()]
+    path = core.write_core_config(
+        candidate,
+        args.out,
+        fragment_ids=fragment_ids,
+        layers=args.layers,
+        core_id=args.core_id,
+    )
+    if args.json:
+        _print_json(
+            {
+                "chosen": candidate.to_dict(),
+                "config_path": str(path),
+                "fragment_ids": fragment_ids,
+                "layers": args.layers,
+            }
+        )
+    else:
+        print(f"已选择核心：{candidate.fragment_id}  name={candidate.name}  smiles={candidate.smiles}")
+        print(f"  特征：{', '.join(candidate.reasons)}；score={candidate.score:.3f}")
+        print(f"  组合配置已写入：{path}")
+        print(f"  下一步：python3 -m molassembly.cli assembly run --db <db> --config {path}")
+    return 0
+
+
 def _config_from_args(args: argparse.Namespace, library: FragmentLibrary) -> AssemblyConfig:
     if args.config:
         config = load_assembly_config(args.config)
@@ -369,6 +570,17 @@ def _config_from_args(args: argparse.Namespace, library: FragmentLibrary) -> Ass
             core=CoreSpec(core_id="cli-core", units=units, joins=joins),
             layers=int(args.layers) if args.layers is not None else 2,
         )
+    # CLI 覆盖：--core-units 显式指定时覆盖配置文件中的 core
+    if getattr(args, "core_units", None):
+        units = [u.strip() for u in str(args.core_units).split(",") if u.strip()]
+        if units:
+            if len(units) not in (1, 2):
+                raise ValueError("--core-units 只支持 1 或 2 个片段 id")
+            config.core.units = units
+            config.core.joins = []
+            if len(units) == 2:
+                a, b = (args.core_joins or "0,0").split(",")
+                config.core.joins = [(int(a), int(b))]
     # CLI 覆盖
     if args.layers is not None:
         config.layers = int(args.layers)
@@ -394,6 +606,16 @@ def cmd_assembly_run(args: argparse.Namespace) -> int:
     db = _open_db(args.db)
     try:
         library = _load_library(args, db)
+        if getattr(args, "core_units", None) and str(args.core_units).strip().lower() == "auto":
+            from . import core
+
+            candidate = core.pick_core(library.fragments, strategy=getattr(args, "auto_core_strategy", "auto"))
+            print(
+                f"[auto-core] 选择 {candidate.fragment_id}（{candidate.name}）"
+                f" sites={candidate.n_sites} aromatic_rings={candidate.n_aromatic_rings}"
+                f" score={candidate.score:.3f}"
+            )
+            args.core_units = candidate.fragment_id
         config = _config_from_args(args, library)
         result = run_assembly(db, library, config, progress=_progress_printer(not args.quiet))
     finally:
@@ -900,6 +1122,59 @@ def build_parser() -> argparse.ArgumentParser:
     p_validate.add_argument("--json", action="store_true")
     p_validate.add_argument("--strict", action="store_true", help="存在无效片段时返回退出码 1")
     p_validate.set_defaults(func=cmd_fragments_validate)
+    p_ingest = fsub.add_parser(
+        "ingest", help="从 CSV 增量导入片段（状态机：校验→去重→3D优化(FF/xTB)→入库）"
+    )
+    add_db(p_ingest)
+    p_ingest.add_argument("--csv", required=True, help="CSV 文件（至少含 smiles 列）")
+    p_ingest.add_argument("--smiles-col", default="smiles", help="SMILES 列名（默认 smiles）")
+    p_ingest.add_argument("--name-col", default="name", help="名称列名（默认 name，可缺省）")
+    p_ingest.add_argument("--id-col", default="", help="可选：fragment_id 列名")
+    p_ingest.add_argument("--method", choices=["auto", "ff", "xtb", "none"], default="auto",
+                          help="3D 优化方法：auto(xTB可用则用)/ff/xtb/none")
+    p_ingest.add_argument("--ff", choices=["MMFF", "UFF"], default="MMFF", help="力场（默认 MMFF94）")
+    p_ingest.add_argument("--xtb-bin", default="xtb", help="xTB 可执行文件（PATH 或绝对路径）")
+    p_ingest.add_argument("--xtb-gfn", default="2", help="xTB GFN 版本（0/1/2，默认 2）")
+    p_ingest.add_argument("--xtb-args", default="", help="追加 xtb 参数，如 '--alpb water'")
+    p_ingest.add_argument("--require-xtb", action="store_true", help="xTB 不可用/失败时该行为 FAILED")
+    p_ingest.add_argument("--workers", type=int, default=0, help="3D 优化并行进程数（0=自动）")
+    p_ingest.add_argument("--seed", type=int, default=0xF00D, help="ETKDG 随机种子")
+    p_ingest.add_argument("--limit", type=int, default=None, help="只处理前 N 行（调试）")
+    p_ingest.add_argument("--dry-run", action="store_true", help="只演练流水线，不写 fragments 表")
+    p_ingest.add_argument("--overwrite", action="store_true", help="重复片段用本次 3D 覆盖旧记录")
+    p_ingest.add_argument("--report-json", default="", help="导入报告 JSON 输出路径")
+    p_ingest.add_argument("--quiet", action="store_true")
+    p_ingest.add_argument("--fail-on-error", action="store_true", help="存在 FAILED 行时返回退出码 1")
+    p_ingest.set_defaults(func=cmd_fragments_ingest)
+    p_ingest_log = fsub.add_parser("ingest-log", help="查看某次 CSV 导入的逐行状态机记录")
+    add_db(p_ingest_log)
+    p_ingest_log.add_argument("--run-id", required=True)
+    p_ingest_log.add_argument("--state", default=None, help="只显示某状态（如 READY/DUPLICATE/FAILED）")
+    p_ingest_log.add_argument("--json", action="store_true")
+    p_ingest_log.set_defaults(func=cmd_fragments_ingest_log)
+
+    # core（从片段库自动提取核心）
+    from .core import CORE_STRATEGIES
+
+    p = sub.add_parser("core", help="从片段库自动提取/选择组合核心")
+    csub = p.add_subparsers(dest="core_cmd", required=True)
+    p_core_suggest = csub.add_parser("suggest", help="推荐核心候选片段")
+    add_db(p_core_suggest)
+    p_core_suggest.add_argument("--strategy", default="auto",
+                                help=f"选择策略：{CORE_STRATEGIES} 或 name:<子串>/fragment:<id>")
+    p_core_suggest.add_argument("--top", type=int, default=10)
+    p_core_suggest.add_argument("--json", action="store_true")
+    p_core_suggest.set_defaults(func=cmd_core_suggest)
+    p_core_extract = csub.add_parser("extract", help="自动选核心并生成 assembly JSON 配置")
+    add_db(p_core_extract)
+    p_core_extract.add_argument("--out", required=True, help="输出 assembly 配置 JSON 路径")
+    p_core_extract.add_argument("--strategy", default="auto")
+    p_core_extract.add_argument("--fragment-ids", default="all",
+                                help="参与组合的片段 id（逗号分隔；all=全部）")
+    p_core_extract.add_argument("--layers", type=int, default=2)
+    p_core_extract.add_argument("--core-id", default=None)
+    p_core_extract.add_argument("--json", action="store_true")
+    p_core_extract.set_defaults(func=cmd_core_extract)
 
     # assembly
     p = sub.add_parser("assembly", help="组合运行")
@@ -909,8 +1184,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--config", help="assembly JSON 配置路径")
     p_run.add_argument("--fragments", help="片段库 JSON（不传则从 DB 读取）")
     p_run.add_argument("--fragments-dir", help="片段 .mol 目录（不传则从 DB/JSON 读取）")
-    p_run.add_argument("--core-units", help="核心片段 id，逗号分隔（1 或 2 个）")
+    p_run.add_argument("--core-units", help="核心片段 id，逗号分隔（1 或 2 个）；传 auto 从片段库自动选择")
     p_run.add_argument("--core-joins", help="两片段核心拼接位点序号，如 0,0")
+    p_run.add_argument("--auto-core-strategy", default="auto",
+                       help="--core-units auto 时的选择策略（auto/most-sites/most-rings/smallest 或 name:/fragment:）")
     p_run.add_argument("--layers", type=int, default=None, help="每臂延伸层数 n")
     p_run.add_argument("--fragment-ids", default=None, help="参与组合的片段 id，逗号分隔")
     p_run.add_argument("--workers", type=int, default=None, help="进程数（0=自动）")

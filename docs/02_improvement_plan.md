@@ -28,11 +28,19 @@
 ```
 ┌────────────────────────────────────────────────────────────────────────────┐
 │  CLI / JSON 配置  (python3 -m molassembly[.cli] <subcommand>)              │
-│  init-db │ fragments │ assembly │ products │ trace │ export │ stats │ runs  │
-│  assess │ dedupe │ identify │ demo                                         │
+│  init-db │ fragments(含 ingest/ingest-log) │ core(suggest/extract) │ ...   │
+│  assembly │ products │ trace │ export │ stats │ runs │ assess │ dedupe     │
+│  identify │ demo                                                          │
 └───────────────┬────────────────────────────────────────────────────────────┘
-                │ AssemblyConfig（core/layers/fragments/assess/splice/n_workers…）
+                │ AssemblyConfig / IngestConfig / PrepConfig
                 ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│ 片段提供流水线（prep.py · pipeline.py · core.py）                            │
+│ · pipeline：CSV 状态机 RECEIVED→VALIDATED→(DUPLICATE|PREPARING→READY/FAILED|SKIPPED) │
+│ · prep：ETKDG→力场(MMFF/UFF)→xTB(GFN2，可选；失败回退或 require_xtb)        │
+│ · core：自动提取核心（≥2 个 X–H 位点；auto/most-sites/most-rings/smallest…） │
+└───────────────────────────────┬────────────────────────────────────────────┘
+                                ▼
 ┌──────────────────────────┐      ┌─────────────────────────────────────────┐
 │ 片段库 FragmentLibrary    │      │ 组合引擎 assembly                       │
 │ · 3D molblock + 位点元数据│─────▶│ · Core 种子（1–2 片段）                 │
@@ -68,6 +76,7 @@
 ### 1.3 一次组合运行的数据流
 
 ```
+0. （新）片段提供：CSV → `fragments ingest`（状态机/去重/prep 3D）→ fragments 入库；`core suggest/extract` 可自动提取核心
 1. 读配置 ──▶ AssemblyConfig（dataclass，JSON 可序列化）
 2. 片段候选过滤（fragment_ids / 位点数量 / 对称类 / min_inner_sites）
 3. 建核心：provenance.build_core（1 或 2 个片段；2 个片段先拼一次）
@@ -124,9 +133,9 @@
 | 连接使用 | 主进程**单写者**；进程池 worker **不连数据库** | SQLite 写锁是库级；避免 worker 写库造成 `database is locked`，也保证去重判定唯一 |
 | 事务 | 批量插入用单事务 `transaction()` 包裹 `executemany` | 契约目标：1000 条批量插入 < 0.3 s（测试断言 < 2 s）；WAL 下单事务可减少 fsync 次数 |
 | 行序列化 | `models.py` 的 `product_to_row/product_from_row`、`atom_sources_to_json` 等 | 单一序列化来源，避免 db 与其他模块字段漂移 |
-| 版本管理 | `PRAGMA user_version`（当前 `SCHEMA_VERSION = 1`） | 轻量 schema 迁移；打开旧库时校验版本 |
+| 版本管理 | `PRAGMA user_version`（当前 **`SCHEMA_VERSION = 2`**；v2 新增片段导入状态表 `fragment_ingest_rows`） | 轻量 schema 迁移；`create=True` 打开 v1 旧库时自动补建 v2 表并升级 `user_version`（有回归测试） |
 
-【已实现】`molassembly/db.py` 的模块 docstring 明确：`PRAGMA journal_mode=WAL; synchronous=NORMAL; foreign_keys=ON; busy_timeout=30000`；`user_version=1`；测试见 `tests/test_db.py`。
+【已实现】`molassembly/db.py` 的模块 docstring 明确：`PRAGMA journal_mode=WAL; synchronous=NORMAL; foreign_keys=ON; busy_timeout=30000`；当前 `user_version=2`（v1 旧库 `create=True` 自动升级并补建 `fragment_ingest_rows`）；测试见 `tests/test_db.py`。
 
 ### 2.2 表结构（与 `db.py` 实际 DDL 对齐）
 
@@ -212,6 +221,31 @@ CREATE TABLE products (
 
 > 上述列与 `INTERFACES.md §5` 的「products 列至少…」一致；`score_total` 是 `assessment_json.scores.total` 的冗余列，服务于「按分数排序/筛选」，避免解析 JSON。
 
+#### `fragment_ingest_rows` —— 片段 CSV 导入状态（schema v2）
+
+```sql
+CREATE TABLE fragment_ingest_rows (
+    run_id       TEXT    NOT NULL,   -- 复用 runs.run_id（config_json.kind = 'fragment_ingest'）
+    row_index    INTEGER NOT NULL,   -- CSV 行号（0-based）
+    name         TEXT    NOT NULL DEFAULT '',
+    smiles_input TEXT    NOT NULL DEFAULT '',   -- CSV 原始 SMILES
+    smiles       TEXT    NOT NULL DEFAULT '',   -- canonical SMILES
+    inchi_key    TEXT    NOT NULL DEFAULT '',
+    fragment_id  TEXT,
+    state        TEXT    NOT NULL DEFAULT 'RECEIVED',  -- 状态机见 §7.2
+    method       TEXT    NOT NULL DEFAULT '',          -- xtb / ff / none
+    energy       REAL,                                 -- xTB 总能量(Eh) 或力场能量(kcal/mol)
+    error        TEXT    NOT NULL DEFAULT '',
+    history_json TEXT    NOT NULL DEFAULT '[]',        -- 状态迁移历史
+    created_at   TEXT    NOT NULL DEFAULT '',
+    updated_at   TEXT    NOT NULL DEFAULT '',
+    PRIMARY KEY (run_id, row_index)
+);
+CREATE INDEX idx_ingest_rows_run ON fragment_ingest_rows (run_id, state);
+```
+
+作用：每次 `fragments ingest` 创建一个 `runs` 记录并逐行持久化导入状态，便于审计「卡在哪一步」、查看重复/失败原因；片段 3D 仍存 `fragments.molblock`，`fragments.props_json["prep"]` 保存 method/力场/xTB 能量与版本等元数据。
+
 ### 2.3 去重语义（关键：只对最终产物做全局去重）
 
 **Lead 语义同步 + `db.py` 实现**：
@@ -264,6 +298,7 @@ CREATE UNIQUE INDEX ux_products_final_inchi
 | `idx_products_smiles` | `smiles` | InChIKey 为空时的 canonical SMILES 兜底去重（`existing_smiles`） |
 | `idx_products_run_id` | `run_id` | 按运行导出/统计 |
 | `idx_fragments_inchi_key` | `fragments.inchi_key` | 片段按结构查重 |
+| `idx_ingest_rows_run` | `fragment_ingest_rows(run_id, state)` | 导入批次/状态的审计与查询 |
 
 索引选择原则：优先覆盖 CLI/README 暴露的高频过滤（`run_id/kind/layer/status/parent_id/fragment_id/score_total/formula`）；不建低选择度的组合索引以免写放大；`inchi_key` 的全局唯一性由部分索引承担，中间态 `inchi_key` 查询走普通列扫描/未来可加非唯一索引（当前 `load_inchi_keys` 等按 `kind` 过滤；若性能需要可加 `idx_products_inchi_key`，【待实现/以代码为准】）；`smiles` 列为 InChI 失败时的 SMILES 兜底去重提供索引（`idx_products_smiles`）。
 
@@ -272,6 +307,8 @@ CREATE UNIQUE INDEX ux_products_final_inchi
 | 类别 | 方法（`db.py`，契约 §5） | 验收要点 |
 |---|---|---|
 | fragments | `upsert_fragment/get_fragment/list_fragments/update_fragment/delete_fragment/count_fragments` | 幂等 upsert；字段校验；分页 |
+| 片段去重 | `find_fragment_by_inchi_key(inchi_key)` / `existing_fragment_inchi_keys(keys)` | CSV 流水线按完整 InChIKey 做片段级去重（批内+跨批） |
+| 导入状态 | `upsert_ingest_row(run_id, row)` / `list_ingest_rows(run_id, state=None)` / `ingest_row_stats(run_id)` | 逐行状态 + 迁移历史持久化；`ingest-log` 数据源 |
 | runs | `create_run/finish_run/get_run/list_runs` | config 快照、状态、stats |
 | products 写 | `insert_product/insert_products` | 单条/批量事务；重复返回 `None`/计入 duplicates |
 | 去重兜底 | `existing_smiles(keys, *, kind='product')` | InChIKey 为空的结构用 canonical SMILES 分块预查（SMILES 兜底） |
@@ -663,7 +700,7 @@ validity_score = 硬失败=0；否则按 flags/metric 惩罚
 1. 组合空间随 `n` **指数增长**，任何实现都不能「全量穷举大 n」；工程上必须依赖 `fragment_ids` 白名单、对称去重、`max_states_per_layer`、`max_products`、评估剪枝来控制规模；
 2. 并行只降低常数因子 `W`，不改变指数；**去重与剪枝才是规模扩展的关键**；
 3. 进程数不是越大越好：父进程去重/DB 写入是串行瓶颈，chunk 过小会增加进程通信开销；`chunk_size=64`、`n_workers=min(8,cpu)` 是默认折中；
-4. 若要支持更大 `n`，可扩展：按层持久化 checkpoint + 断点续跑、右臂「配方」复用、按分数 beam search、片段级预筛（见 §8 待实现）；
+4. 若要支持更大 `n`，可扩展：按层持久化 checkpoint + 断点续跑、右臂「配方」复用、按分数 beam search、片段级预筛（见 §9 待实现）；
 5. **本节约数字均为复杂度量级分析；实际吞吐/内存以 [`04_benchmark.md`](./04_benchmark.md) 的实测数据为准**（1/2/4/8 workers 扩展性、微基准与确定性校验已回填）。
 
 ### 4.10 运行统计与失败处理
@@ -899,6 +936,32 @@ cfg = load_assembly_config("config.json")   # JSON → AssemblyConfig（纯 data
 
 > 片段 3D 生成 seed 在 `FragmentLibrary(seed=0xF00D)`，不属于 `AssemblyConfig`。
 
+#### `PrepConfig`（片段 3D 获取/两阶段优化）
+
+| 字段 | 默认 | 含义 |
+|---|---|---|
+| `method` | `"auto"` | `auto`（xTB 可用则用，否则回退力场）/`ff`/`xtb`/`none` |
+| `ff` | `"MMFF"` | 力场：`MMFF`（MMFF94）或 `UFF`（无参数时自动退 UFF） |
+| `ff_max_iters` | 500 | 力场优化最大迭代步数 |
+| `seed` | 0xF00D | ETKDG 随机种子；实际按 SMILES 稳定派生，同 SMILES 可复现 |
+| `xtb_bin` | `"xtb"` | xTB 可执行文件名/PATH/绝对路径（外部可选依赖） |
+| `xtb_gfn` | `"2"` | xTB GFN 版本（0/1/2，默认 GFN2-xTB） |
+| `xtb_extra_args` | `()` | 追加参数，如 `("--alpb","water")` |
+| `xtb_timeout_sec` | 900.0 | 外部 xTB 调用超时 |
+| `require_xtb` | False | True 时 xTB 不可用/失败 → 该片段 FAILED（不回退力场） |
+| `n_workers` | 0 | 批量 prep 进程数（0=自动 `min(4, cpu)`） |
+
+#### `IngestConfig`（CSV 片段提供流水线）
+
+| 字段 | 默认 | 含义 |
+|---|---|---|
+| `smiles_col` / `name_col` / `id_col` | `"smiles"` / `"name"` / `""` | CSV 列名；`smiles` 必需，`name` 可缺省，`id` 可选自定义 fragment_id |
+| `limit` | None | 只处理前 N 行（调试） |
+| `dry_run` | False | 只演练流水线（行状态 SKIPPED），不写 fragments 表 |
+| `overwrite` | False | 重复片段是否用本次 3D 覆盖旧记录 |
+| `report_json` | `""` | 导入报告 JSON 输出路径 |
+| `prep` | `PrepConfig()` | 片段 3D 获取/优化配置 |
+
 ### 6.3 最小可用配置示例
 
 ```json
@@ -939,7 +1002,94 @@ cfg = load_assembly_config("config.json")   # JSON → AssemblyConfig（纯 data
 
 ---
 
-## 7. 模块状态与契约对照（快照）
+## 7. 片段提供流水线（CSV 状态机 + 3D 获取 + 核心自动提取）
+
+> 【已实现】`molassembly/pipeline.py`（CSV 状态机）、`molassembly/prep.py`（3D 获取/两阶段优化）、`molassembly/core.py`（核心自动提取）；CLI 见 `fragments ingest` / `fragments ingest-log` / `core suggest` / `core extract`，并有 `assembly run --core-units auto`。详细使用见 [`03_usage.md`](./03_usage.md)，设计背景见 [`06_csv_pipeline.md`](./06_csv_pipeline.md)。
+
+### 7.1 端到端流程与定位
+
+```
+CSV（至少 smiles 列）
+   │ fragments ingest
+   ▼
+片段提供流水线：校验 → 片段级去重 → 3D 获取/优化（力场 + 可选 xTB）→ fragments 入库
+   │ core suggest / core extract（或 assembly run --core-units auto）
+   ▼
+core（1 个片段；显式配置或自动选择）
+   │ assembly run
+   ▼
+组合产物（本流水线不改组合引擎/benchmark 数字）
+```
+
+设计目标：用户**只需提供片段 CSV**（没有单独 core CSV、没有几何/3D 信息），系统自动完成「3D 获取 + 核心选择」；片段可**分批增量提供**（新 CSV 可能包含旧片段），重复片段按结构去重。
+
+### 7.2 CSV 导入状态机（`pipeline.py`）
+
+每次 `fragments ingest` 创建一条 `runs` 记录（`config_json` 中 `kind="fragment_ingest"`）；逐行状态与迁移历史写入 `fragment_ingest_rows`。
+
+| 状态 | 含义 |
+|---|---|
+| `RECEIVED` | CSV 行已读入 |
+| `VALIDATED` | SMILES 可解析、可计算标准 InChIKey |
+| `DUPLICATE` | 与 DB 已有片段/本批已有片段同 InChIKey，跳过入库（终态） |
+| `PREPARING` | 正在生成 3D 并做力场/xTB 优化 |
+| `READY` | 3D 已入库（`fragments.molblock` + `props["prep"]`） |
+| `FAILED` | 某一步失败（`error` 记录原因；终态） |
+| `SKIPPED` | dry-run 演练，不写 fragments 表（终态） |
+
+迁移由 `TRANSITIONS` 显式声明，`IngestRow.transition` 只允许合法跳转并累积 history；`IngestReport` 汇总 added/duplicates/failed/skipped 等。
+
+**去重语义**：片段身份 = 完整 `InChIKey`；批内 + 跨批都查（`find_fragment_by_inchi_key` / `existing_fragment_inchi_keys`）。`--overwrite` 时重复片段仍会以本次 3D 覆盖旧记录；`--dry-run` 只走状态机不写片段表；`--limit` 限行调试；`--report-json` 输出导入报告。CSV 至少含 `smiles` 列（列名可配置），可选 `name`/`id` 列。
+
+### 7.3 3D 获取与两阶段优化（`prep.py`）
+
+```
+SMILES → RDKit 分子 → 补显式 H → ETKDG 3D 嵌入（seed 由 SMILES 稳定派生）
+       → 力场优化（MMFF94；无参数退 UFF；记录 kcal/mol）
+       → [可选] xTB GFN2-xTB 半经验优化（外部 xtb --opt）
+       → 带 3D 坐标的 molblock + prep 元数据
+```
+
+| `method` | 行为 |
+|---|---|
+| `auto`（默认） | 检测到 xTB 可用则用 xTB，否则力场优化后回退 |
+| `ff` | 仅力场优化 |
+| `xtb` | 使用 xTB；不可用/失败时，`require_xtb=False` 回退力场，`True` 则记 FAILED |
+| `none` | 仅 ETKDG 嵌入，不做力场/xTB 优化 |
+
+xTB 是**外部可选依赖**：`xtb_bin` / `xtb_gfn` / `xtb_extra_args` / `xtb_timeout_sec` 可配；本机 CI 环境未安装 xTB，`auto` 会回退力场；xTB 适配器（写 XYZ → 读 `xtbopt.xyz` → 校验原子顺序 → 回写构象 → 解析总能量/版本）由 fake 可执行文件单测覆盖，生产环境安装后可用 `--method xtb --require-xtb` 强制 GFN2-xTB。元数据写入 `fragments.props_json["prep"]`（method/ff/能量/xTB 版本/generated_at 等）。
+
+### 7.4 核心自动提取（`core.py`）
+
+**硬条件**：核心片段至少 **2 个 X–H 偶联位点**（左右臂各需一个开放位点）。
+
+| 策略 | 规则 |
+|---|---|
+| `auto`（默认） | 综合评分：位点数 + 对称位点类数 + 芳香环 + 环数 − 可旋转键 − 规模惩罚 |
+| `most-sites` | 位点数优先 |
+| `most-rings` | 芳香/稠环优先（更刚性、共平面） |
+| `smallest` | 分子量最小 |
+| `name:<子串>` / `fragment:<id>` | 人工指定 |
+
+`evaluate_fragment` 提取候选特征并打分（`CoreCandidate`），`rank_core_candidates` 排序，`pick_core` 返回唯一候选（无合格候选抛清晰 ValueError）；`build_core_config` / `write_core_config` 生成可直接 `assembly run --config` 的单片段核心 JSON（`core.units/layers/fragment_ids/core_id`）。CLI：`core suggest`（候选表）、`core extract`（写配置）；组合时也可 `assembly run --core-units auto [--auto-core-strategy ...]`。
+
+### 7.5 与数据库/API 的接口
+
+- schema v2 新表 `fragment_ingest_rows`（§2.2）；`runs` 表复用为导入批次；
+- 新方法：`find_fragment_by_inchi_key`、`existing_fragment_inchi_keys`、`upsert_ingest_row`、`list_ingest_rows`、`ingest_row_stats`；
+- CLI `fragments ingest-log --run-id ... [--state ...] [--json]` 查询逐行状态；
+- 片段库 JSON 导入（`fragments import`）仍可用于小批量/初始片段；CSV 流水线用于大批量/增量提供。
+
+### 7.6 测试与可复现性
+
+- ETKDG seed 按 SMILES 稳定派生：同 SMILES 重复导入得到一致 3D（除非显式 `--seed`）；
+- 片段去重使用完整 InChIKey（与组合产物去重口径一致），跨批重复不会重复入库；
+- 测试：`tests/test_pipeline.py`（8）、`tests/test_prep.py`（8，含 fake xTB 适配器）、`tests/test_core.py`（5）、`tests/test_db.py`（29，含 v1→v2 自动升级回归）；
+- xTB 未安装环境下的行为（回退/require_xtb 失败）由单测覆盖。
+
+---
+
+## 8. 模块状态与契约对照（快照）
 
 > 时点：文档编写期间的仓库快照；**最终以代码为准**。标记说明：✅ 已实现；🔧 进行中；⬜ 待实现。
 
@@ -954,29 +1104,33 @@ cfg = load_assembly_config("config.json")   # JSON → AssemblyConfig（纯 data
 | `molassembly/assembly.py` | ✅ | §6 | Phase L/R、进程池、去重、批量入库、运行统计 |
 | `molassembly/provenance.py` | ✅ | §6 | 核心构建、原子来源合并、装配树格式化、回放、校验、SDF/CSV/JSONL、SVG |
 | `molassembly/identity.py` | ✅ | — | 多套唯一标识/多语义去重键（InChI/InChIKey/SMILES/连通性/互变异构/MolHash/分子式预筛）+ `same_molecule`/`describe`；9 个专项测试 |
+| `molassembly/prep.py` | ✅ | — | 片段 3D 获取/两阶段优化：ETKDG + 力场（MMFF94/UFF）+ 可选外部 xTB（GFN2）；`prepare_from_smiles/prepare_many/optimize_with_ff/optimize_with_xtb`；8 个专项测试 |
+| `molassembly/pipeline.py` | ✅ | — | CSV 增量导入状态机（RECEIVED/VALIDATED/DUPLICATE/PREPARING/READY/FAILED/SKIPPED）、逐行状态持久化、跨批 InChIKey 去重；`ingest_csv/FragmentIngestor`；8 个专项测试 |
+| `molassembly/core.py` | ✅ | — | 从片段库自动提取核心（≥2 位点；auto/most-sites/most-rings/smallest/name:/fragment:）；`core suggest/extract`、`assembly --core-units auto`；5 个专项测试 |
 | `molassembly/examples.py` | ✅ | — | 示例片段库（10 个）与示例配置生成 |
-| `molassembly/cli.py` | ✅ | §6 | CLI：`init-db/fragments/assembly/products/trace/export/stats/runs/assess/dedupe/identify/demo`（部分含二级子命令，`fragments` 新增 export/validate）；demo/全流程已集成验证 |
+| `molassembly/cli.py` | ✅ | §6 | CLI：`init-db/fragments(import/build/list/show/delete/export/validate/ingest/ingest-log)/assembly/products/trace/export/stats/runs/assess/dedupe/identify/core(suggest/extract)/demo`；demo/全流程已集成验证 |
 | `molassembly/__main__.py` | ✅ | — | `python -m molassembly` 短入口（等价 `python -m molassembly.cli`） |
 | `tests/conftest.py` | ✅ | — | 共享 fixture（SMILES → 3D 显式 H 分子） |
 | `tests/test_db.py` | ✅ | §5 | DB 测试 |
-| `tests/test_chem.py` / `test_fragments.py` / `test_db.py` / `test_assess.py` / `test_assembly.py` / `test_provenance.py` / `test_config.py` / `test_cli.py` / `test_identity.py` / `test_original_repo.py` | ✅ | — | 全部测试已随模块交付（`tests/test_original_repo.py` 校验原仓库输入片段（examples/original_repo）可导入/可用） |
+| `tests/test_chem.py` / `test_fragments.py` / `test_db.py` / `test_assess.py` / `test_assembly.py` / `test_provenance.py` / `test_config.py` / `test_cli.py` / `test_identity.py` / `test_original_repo.py` / `test_prep.py` / `test_pipeline.py` / `test_core.py` | ✅ | — | 全部测试已随模块交付（`test_original_repo.py` 校验原仓库输入片段（examples/original_repo）可导入/可用；`test_prep/test_pipeline/test_core` 覆盖 xTB 回退、CSV 状态机、核心提取） |
 | `examples/fragments/` | ✅ | — | 10 个示例片段（`scripts/make_examples.py` 生成） |
+| `examples/fragments.csv` / `fragments_batch2.csv` | ✅ | — | 8 片段示例 CSV（含 name/smiles 列）；batch2 = 1 重复 + 2 新片段，用于演示跨批去重 |
 | `scripts/` | ✅ | — | `make_examples.py`（示例片段生成）、`benchmark.py`（基准；输出 `docs/04_benchmark_data.md`）、`build_report.py`（生成 `docs/molassembly_技术报告.pdf`） |
 
-> 交付前会以最终文件清单校对本表。README「快速开始」中的 `init-db → fragments import → assembly run → products list → trace → export` 流程已按当前 CLI 在临时数据库上冒烟验证（示例片段、`layers=1/2`）；一键 `demo`（`--layers 2 --workers 4`）已由项目维护者端到端验证通过（片段→组合→评估→去重→追溯回放→导出）。`benchmark` 正式数据已回填至 `docs/04_benchmark.md`（原始数据 `docs/04_benchmark_data.md/.json`）。当前测试套件 `python3 -m pytest tests/ -q` 全绿：**158 passed**（collect 分项：chem 24、assess 44、db 26、assembly 15、provenance 12、fragments 11、cli 9、config 6、identity 9、original_repo 2；以实际运行输出为准）。
+> 交付前会以最终文件清单校对本表。README「快速开始」中的 `init-db → fragments import/ingest → core extract/assembly run → products list → trace → export` 流程已按当前 CLI 验证（示例片段 CSV/JSON、`layers=1/2`）；一键 `demo`（`--layers 2 --workers 4`）已由项目维护者端到端验证通过（片段→组合→评估→去重→追溯回放→导出）。`benchmark` 正式数据已回填至 `docs/04_benchmark.md`（原始数据 `docs/04_benchmark_data.md/.json`）。当前测试套件 `python3 -m pytest tests/ -q` 全绿：**185 passed**（collect 分项：chem 24、assess 44、db 29、assembly 15、provenance 12、fragments 11、cli 12、config 6、identity 9、original_repo 2、prep 8、pipeline 8、core 5；以实际运行输出为准）。
 
 ---
 
-## 8. 风险、限制与待确认事项
+## 9. 风险、限制与待确认事项
 
-### 8.1 待 Lead 确认 / 后续补充
+### 9.1 待 Lead 确认 / 后续补充
 
 1. **CLI/demo 已验证**：`cli.py` 实现与 `demo --layers 2 --workers 4` 端到端流程已验证通过；README 已按实际 `--help` 输出与验证结果定稿。完整使用说明见 [`03_usage.md`](./03_usage.md)。
 2. **benchmark 数字**：§4.9 只是复杂度分析；`scripts/benchmark.py` 产出 `docs/04_benchmark_data.md` 原始数据，方法学与指标定义见 [`04_benchmark.md`](./04_benchmark.md)。当前基准数据（最终代码，4 workers/layers=2/4 片段）：4568 次拼接作业、2078 个最终产物、570 个 arm 节点（core 1、DB 总节点 2649），组合约 7.8–7.9 s；扩展性/微基准/回放数据见 [`04_benchmark.md`](./04_benchmark.md) 与 `docs/04_benchmark_data.md`。
-4. **`tests/` 与实际模块一一对应**：以最终仓库文件为准；本文 §7 状态表需在交付前复核。
+4. **`tests/` 与实际模块一一对应**：以最终仓库文件为准；本文 §8 状态表需在交付前复核。
 5. **`examples/` 与 `scripts/` 已就绪**（10 个示例片段 + `scripts/make_examples.py` + `scripts/benchmark.py`），README 示例命令可直接执行。
 
-### 8.2 已知限制
+### 9.2 已知限制
 
 | 限制 | 影响 | 缓解/后续 |
 |---|---|---|
@@ -991,7 +1145,7 @@ cfg = load_assembly_config("config.json")   # JSON → AssemblyConfig（纯 data
 | SA_Score 依赖 RDKit 贡献模块 | 某些 RDKit 安装缺失时跳过 synth 子项 | 契约要求「失败则跳过此项」 |
 | 3D 构象质量 | 片段入库时 ETKDG+MMFF 生成的构象是单构象，可能非全局最优 | 组合阶段可用 torsion 采样/评估/relax 缓解；多构象枚举【待实现】 |
 
-### 8.3 后续迭代与文档状态（汇总）
+### 9.3 后续迭代与文档状态（汇总）
 
 | 项 | 说明 |
 |---|---|
@@ -1002,7 +1156,7 @@ cfg = load_assembly_config("config.json")   # JSON → AssemblyConfig（纯 data
 
 ---
 
-## 9. 需求–验收对照
+## 10. 需求–验收对照
 
 | 需求 | 设计章节 | 验收要点 | 验证方式 |
 |---|---|---|---|
@@ -1014,7 +1168,7 @@ cfg = load_assembly_config("config.json")   # JSON → AssemblyConfig（纯 data
 
 ---
 
-## 10. 关联文档
+## 11. 关联文档
 
 | 文档 | 内容 |
 |---|---|
@@ -1024,4 +1178,5 @@ cfg = load_assembly_config("config.json")   # JSON → AssemblyConfig（纯 data
 | [`03_usage.md`](./03_usage.md) | 详细使用指南：完整 CLI 参考、配置、Python API、追溯/导出、排错 |
 | [`04_benchmark.md`](./04_benchmark.md) | 性能基准：方法学、指标定义、环境、实测结果与数据文件；原始数据由 `scripts/benchmark.py` 输出到 `docs/04_benchmark_data.md` |
 | [`05_molecule_identity.md`](./05_molecule_identity.md) | 多套分子唯一标识方案调研 + 本项目多语义去重策略与 `identity.py` 落点 |
+| [`06_csv_pipeline.md`](./06_csv_pipeline.md) | CSV 片段提供流水线：状态机 + 3D 获取（力场/xTB）+ 核心自动提取的详细设计 |
 | [`molassembly_技术报告.pdf`](./molassembly_技术报告.pdf) | 项目技术报告（PDF，由 `scripts/build_report.py` 生成） |

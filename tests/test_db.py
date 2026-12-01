@@ -1052,3 +1052,87 @@ def test_existing_smiles_fallback(db):
     assert db.existing_smiles(["CCO"], kind=Kind.ARM.value) == set()
     assert db.existing_smiles([]) == set()
     assert db.existing_smiles(["", ""]) == set()
+
+
+# --------------------------------------------------------------------------- #
+# 片段 InChIKey 去重查询 + CSV 导入状态机记录
+# --------------------------------------------------------------------------- #
+def test_fragment_inchi_lookup_and_existing(db):
+    db.upsert_fragment(make_fragment("f1"))
+    db.upsert_fragment(make_fragment("f2"))
+    found = db.find_fragment_by_inchi_key("FRAGINCHI-f1")
+    assert found is not None and found.fragment_id == "f1"
+    assert db.find_fragment_by_inchi_key("NO-SUCH") is None
+    assert db.find_fragment_by_inchi_key("") is None
+    assert db.existing_fragment_inchi_keys(["FRAGINCHI-f1", "FRAGINCHI-f2", "NO-SUCH", ""]) == {
+        "FRAGINCHI-f1",
+        "FRAGINCHI-f2",
+    }
+    assert db.existing_fragment_inchi_keys([]) == set()
+
+
+def test_ingest_rows_state_persistence(db):
+    db.create_run("ingest-test", {"kind": "fragment_ingest", "csv": "x.csv"})
+    base = {
+        "name": "苯",
+        "smiles_input": "c1ccccc1",
+        "smiles": "c1ccccc1",
+        "inchi_key": "UHOVQNZJYSORNB-UHFFFAOYSA-N",
+        "method": "ff",
+        "energy": 1.5,
+        "error": "",
+    }
+    db.upsert_ingest_row(
+        "ingest-test",
+        {**base, "row_index": 0, "state": "READY", "fragment_id": "frag-a",
+         "history": [{"state": "RECEIVED", "at": "t0"}, {"state": "READY", "at": "t1"}]},
+    )
+    db.upsert_ingest_row(
+        "ingest-test",
+        {**base, "row_index": 1, "state": "FAILED", "smiles": "", "smiles_input": "bad",
+         "error": "SMILES 解析失败", "history": [{"state": "RECEIVED", "at": "t0"}]},
+    )
+    rows = db.list_ingest_rows("ingest-test")
+    assert [r["row_index"] for r in rows] == [0, 1]
+    assert rows[0]["state"] == "READY" and rows[0]["fragment_id"] == "frag-a"
+    assert len(rows[0]["history"]) == 2
+    assert [r["row_index"] for r in db.list_ingest_rows("ingest-test", state="FAILED")] == [1]
+    assert db.ingest_row_stats("ingest-test") == {"READY": 1, "FAILED": 1}
+
+    # upsert 更新同一行
+    db.upsert_ingest_row(
+        "ingest-test",
+        {**base, "row_index": 0, "state": "DUPLICATE",
+         "history": [{"state": "RECEIVED", "at": "t0"}, {"state": "DUPLICATE", "at": "t2"}]},
+    )
+    assert db.list_ingest_rows("ingest-test")[0]["state"] == "DUPLICATE"
+    assert db.ingest_row_stats("ingest-test") == {"DUPLICATE": 1, "FAILED": 1}
+
+    db.finish_run("ingest-test", status="completed_with_errors", stats={"added": 0})
+    run = db.get_run("ingest-test")
+    assert run is not None and run["status"] == "completed_with_errors"
+
+
+def test_schema_v1_upgrades_when_reopened_with_create(db_path):
+    """旧 v1 库在 create=True 重新打开时应幂等补建 v2 新表并升级 user_version。"""
+    first = Database(db_path)
+    first.close()
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("DROP TABLE fragment_ingest_rows")
+        conn.execute("PRAGMA user_version = 1")
+        conn.commit()
+    finally:
+        conn.close()
+
+    upgraded = Database(db_path)  # create=True：应自动补建 v2 表
+    try:
+        tables = {
+            str(row[0])
+            for row in upgraded._c().execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        assert "fragment_ingest_rows" in tables
+        version = upgraded._c().execute("PRAGMA user_version").fetchone()[0]
+        assert int(version) == db_module.SCHEMA_VERSION
+    finally:
+        upgraded.close()

@@ -144,6 +144,62 @@ class AssemblyConfig:
 
 
 # --------------------------------------------------------------------------- #
+# 片段 3D 获取 / 优化（CSV 流水线）
+# --------------------------------------------------------------------------- #
+@dataclass
+class PrepConfig:
+    """片段从 SMILES 获取 3D 构象的两阶段优化配置。
+
+    阶段：ETKDG 3D 嵌入 -> 力场优化（MMFF94s/UFF）-> xTB 半经验优化（可选）。
+    ``method="auto"`` 时：检测到 xTB 可执行文件就用 xTB，否则只做力场优化。
+    """
+
+    method: str = "auto"            # auto | ff | xtb | none
+    ff: str = "MMFF"                # MMFF | UFF
+    ff_max_iters: int = 500
+    seed: int = 0xF00D              # ETKDG 随机种子（同 SMILES 可复现）
+    xtb_bin: str = "xtb"            # xTB 可执行文件名/绝对路径
+    xtb_gfn: str = "2"              # xTB GFN 版本：0/1/2
+    xtb_extra_args: tuple[str, ...] = ()   # 追加给 xtb 的参数，如 ("--alpb","water")
+    xtb_timeout_sec: float = 900.0
+    require_xtb: bool = False       # True 时 xTB 不可用/失败 → 该片段 FAILED；False 则回退力场
+    n_workers: int = 0              # 0 = 自动（min(4, cpu)）
+
+
+@dataclass
+class IngestConfig:
+    """CSV 片段提供流水线配置（状态机：接收→校验→去重→3D→入库）。"""
+
+    smiles_col: str = "smiles"
+    name_col: str = "name"
+    id_col: str = ""                # 可选：自定义 fragment_id 列
+    limit: int | None = None        # 只处理前 N 行（调试）
+    dry_run: bool = False           # 只跑流水线、不写 fragments 表
+    overwrite: bool = False         # 重复片段是否用本次 3D 覆盖已有记录
+    report_json: str = ""           # 处理报告输出路径（JSON）
+    prep: PrepConfig = field(default_factory=PrepConfig)
+
+
+def prep_config_from_dict(data: dict[str, Any] | None) -> PrepConfig:
+    cfg = PrepConfig()
+    for k, v in _filter_fields(PrepConfig, data or {}).items():
+        if k == "xtb_extra_args" and isinstance(v, (list, tuple)):
+            cfg.xtb_extra_args = tuple(str(x) for x in v)
+        else:
+            setattr(cfg, k, v)
+    return cfg
+
+
+def ingest_config_from_dict(data: dict[str, Any]) -> IngestConfig:
+    cfg = IngestConfig()
+    for k in ("smiles_col", "name_col", "id_col", "limit", "dry_run", "overwrite", "report_json"):
+        if k in data:
+            setattr(cfg, k, data[k])
+    cfg.prep = prep_config_from_dict(data.get("prep"))
+    return cfg
+
+
+# --------------------------------------------------------------------------- #
 # JSON 读写
 # --------------------------------------------------------------------------- #
 def _filter_fields(cls: Any, data: dict[str, Any]) -> dict[str, Any]:

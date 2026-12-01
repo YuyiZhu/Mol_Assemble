@@ -98,6 +98,8 @@ class FragmentLibrary:
         source: str = "",
         explicit_sites: Sequence[tuple[int, int]] | None = None,
         overwrite: bool = False,
+        optimize_3d: bool = True,
+        extra_props: dict | None = None,
     ) -> FragmentSpec:
         """加入一个片段。
 
@@ -106,6 +108,8 @@ class FragmentLibrary:
         name: 片段显示名（可中文）
         mol:  RDKit 分子或 molblock 字符串；2D/无 H 输入会自动补 H 并 3D 嵌入
         explicit_sites: 显式位点 ``[(atom_idx, h_idx), ...]``（不给则自动识别）
+        optimize_3d: 是否在入库前做力场优化（CSV 流水线已用 xTB/力场优化过时传 False）
+        extra_props: 追加到 FragmentSpec.props 的元数据（如 3D 优化方法/能量）
         """
         if isinstance(mol, str):
             rd_mol = chem.load_molblock(mol, sanitize=False)
@@ -114,7 +118,7 @@ class FragmentLibrary:
         else:  # pragma: no cover - 类型防御
             raise TypeError(f"mol 必须是 Chem.Mol 或 molblock 字符串，当前 {type(mol)!r}")
 
-        rd_mol = chem.ensure_3d(rd_mol, seed=self._seed_for(name), optimize=True)
+        rd_mol = chem.ensure_3d(rd_mol, seed=self._seed_for(name), optimize=bool(optimize_3d))
         try:
             Chem.SanitizeMol(rd_mol)
         except Exception as exc:
@@ -153,6 +157,7 @@ class FragmentLibrary:
                 "n_sites": len(sites),
                 "n_site_classes": len(chem.unique_site_classes(sites)),
                 "mw": float(props["mw"]),
+                **(dict(extra_props) if extra_props else {}),
             },
         )
         self._fragments[this_id] = frag
