@@ -1,5 +1,6 @@
 # 02 · 改进方案：core 逐层扩张的分子组合系统
 
+> 文中的 `upstream/` 指上游原型仓库 [Tiny-Cube/Molecule_Splicing_3D](https://github.com/Tiny-Cube/Molecule_Splicing_3D)（MIT）的只读快照路径；该源码不再随本项目分发。
 > **文档定位**：把原始原型 `Molecule_Splicing_3D`（两分子 3D 向量对齐拼接）升级为 `molassembly` 的总体设计说明，逐项对应四条需求：轻量数据库、结构评估、高效并行组合、片段级可追溯。
 > **权威契约**：模块边界与签名以 [`INTERFACES.md`](./INTERFACES.md) 为准；本文负责解释**为什么这样设计**、**语义边界**与**验收口径**。
 > **状态标注约定**：
@@ -114,7 +115,7 @@
 
 ### 2.1 设计选型
 
-原型的产物只是一个 `.mol` 文件（`legacy/main.py:389-394`），没有身份、没有索引、重复运行直接覆盖。新系统需要承载「逐层组合产生的大量节点 + 每个节点的评估结果 + 装配树关系 + 原子级来源」，因此选择：
+原型的产物只是一个 `.mol` 文件（`upstream/main.py:389-394`），没有身份、没有索引、重复运行直接覆盖。新系统需要承载「逐层组合产生的大量节点 + 每个节点的评估结果 + 装配树关系 + 原子级来源」，因此选择：
 
 | 选型点 | 决策 | 理由 |
 |---|---|---|
@@ -958,11 +959,11 @@ cfg = load_assembly_config("config.json")   # JSON → AssemblyConfig（纯 data
 | `molassembly/__main__.py` | ✅ | — | `python -m molassembly` 短入口（等价 `python -m molassembly.cli`） |
 | `tests/conftest.py` | ✅ | — | 共享 fixture（SMILES → 3D 显式 H 分子） |
 | `tests/test_db.py` | ✅ | §5 | DB 测试 |
-| `tests/test_chem.py` / `test_fragments.py` / `test_db.py` / `test_assess.py` / `test_assembly.py` / `test_provenance.py` / `test_config.py` / `test_cli.py` / `test_identity.py` / `test_legacy.py` | ✅ | — | 全部测试已随模块交付（`tests/test_legacy.py` 校验 legacy 输入片段可导入/可用） |
+| `tests/test_chem.py` / `test_fragments.py` / `test_db.py` / `test_assess.py` / `test_assembly.py` / `test_provenance.py` / `test_config.py` / `test_cli.py` / `test_identity.py` / `test_original_repo.py` | ✅ | — | 全部测试已随模块交付（`tests/test_original_repo.py` 校验原仓库输入片段（examples/original_repo）可导入/可用） |
 | `examples/fragments/` | ✅ | — | 10 个示例片段（`scripts/make_examples.py` 生成） |
 | `scripts/` | ✅ | — | `make_examples.py`（示例片段生成）、`benchmark.py`（基准；输出 `docs/04_benchmark_data.md`）、`build_report.py`（生成 `docs/molassembly_技术报告.pdf`） |
 
-> 交付前会以最终文件清单校对本表。README「快速开始」中的 `init-db → fragments import → assembly run → products list → trace → export` 流程已按当前 CLI 在临时数据库上冒烟验证（示例片段、`layers=1/2`）；一键 `demo`（`--layers 2 --workers 4`）已由项目维护者端到端验证通过（片段→组合→评估→去重→追溯回放→导出）。`benchmark` 正式数据已回填至 `docs/04_benchmark.md`（原始数据 `docs/04_benchmark_data.md/.json`）。当前测试套件 `python3 -m pytest tests/ -q` 全绿：**158 passed**（collect 分项：chem 24、assess 44、db 26、assembly 15、provenance 12、fragments 11、cli 9、config 6、identity 9、legacy 2；以实际运行输出为准）。
+> 交付前会以最终文件清单校对本表。README「快速开始」中的 `init-db → fragments import → assembly run → products list → trace → export` 流程已按当前 CLI 在临时数据库上冒烟验证（示例片段、`layers=1/2`）；一键 `demo`（`--layers 2 --workers 4`）已由项目维护者端到端验证通过（片段→组合→评估→去重→追溯回放→导出）。`benchmark` 正式数据已回填至 `docs/04_benchmark.md`（原始数据 `docs/04_benchmark_data.md/.json`）。当前测试套件 `python3 -m pytest tests/ -q` 全绿：**158 passed**（collect 分项：chem 24、assess 44、db 26、assembly 15、provenance 12、fragments 11、cli 9、config 6、identity 9、original_repo 2；以实际运行输出为准）。
 
 ---
 

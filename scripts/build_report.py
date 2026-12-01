@@ -343,12 +343,12 @@ def render_tree(records: list[dict[str, Any]], max_children: int = 200) -> str:
 # --------------------------------------------------------------------------- #
 FOLDER_PURPOSE: list[tuple[str, str, str]] = [
     ("molassembly/", "核心 Python 包", "数据模型、拼接几何、片段库、结构评估、SQLite 数据层、并行组合引擎、溯源与 CLI；唯一需要参与构建/安装的代码目录"),
-    ("tests/", "pytest 测试", "158 个测试：单元测试 + 集成测试 + CLI 端到端 + legacy 约束；离线、使用 tmp_path"),
+    ("tests/", "pytest 测试", "158 个测试：单元测试 + 集成测试 + CLI 端到端 + 原仓库清理约束；离线、使用 tmp_path"),
     ("scripts/", "可执行脚本（不随包安装）", "示例片段生成（make_examples）、性能基准（benchmark）、本报告生成（build_report）"),
     ("examples/", "示例数据", "10 个示例片段的 JSON/3D .mol、单/双片段核心组装配置；demo 与文档命令直接使用"),
     ("examples/fragments/", "示例片段 3D 结构", "10 个 V2000 molblock 文件，文件名 = fragment_id.mol"),
     ("docs/", "中文文档", "原仓库分析、改进方案、使用指南、性能基准、唯一标识调研、接口契约、本 PDF 报告"),
-    ("legacy/", "原始仓库存档（只读）", "仅保留原仓库输入片段 mol.mol / chain.mol 与原型源码；预组合产物 A_B_merged_180.mol 已按需求删除；不参与构建/测试"),
+    ("examples/original_repo/", "原仓库输入片段（示例数据）", "原仓库的两个输入片段 mol.mol（苯）/ chain.mol（链状醚）；原型源码与预组合产物均已删除，不再随项目分发"),
     ("（项目根）", "工程配置", "README、pyproject、LICENSE、.gitignore、.python-version"),
 ]
 
@@ -388,7 +388,7 @@ FILE_PURPOSE: dict[str, str] = {
     "tests/test_assembly.py": "组合引擎集成：layers=0/1/2、并行确定性、跨 run 去重、双片段核心、剪枝、端基约束、中间态评估",
     "tests/test_cli.py": "CLI 端到端：片段/组合/查询/追溯/导出/包入口/import-export 往返/导出 SDF 去重",
     "tests/test_config.py": "配置默认值、JSON 往返、未知字段忽略、示例配置可加载",
-    "tests/test_legacy.py": "legacy 清理约束：只保留 mol.mol/chain.mol，原组合产物已删除；原片段可直接入库组合",
+    "tests/test_original_repo.py": "原仓库清理约束：仅保留 examples/original_repo 输入片段；原型源码/预组合产物已删除；原片段可直接入库组合",
     # examples
     "examples/fragments.json": "10 个示例片段的完整定义（fragment_id/name/smiles/inchi_key/formula/molblock/source/sites）",
     "examples/assembly.json": "单片段核心（苯）layers=2 组合配置",
@@ -402,12 +402,9 @@ FILE_PURPOSE: dict[str, str] = {
     "docs/04_benchmark_data.md": "scripts/benchmark.py 自动生成的基准数据表（Markdown）",
     "docs/04_benchmark_data.json": "基准原始数据（JSON：微基准/并行扩展/回放校验）",
     "docs/05_molecule_identity.md": "InChIKey 之外的唯一分子标识调研：候选方案对比、实测、多键策略、项目 identity 模块说明",
-    # legacy
-    "legacy/main.py": "原仓库拼接主程序（X-H 位点 + Rodrigues 旋转 + 合并删 H 成键；含镜像旋转 bug P01）",
-    "legacy/getBackboneMergedPoint.py": "原仓库位点识别（C/N 硬规则）与对称性分组",
-    "legacy/mol.mol": "原仓库输入片段 A：苯 C6H6（12 原子、6 个位点）",
-    "legacy/chain.mol": "原仓库输入片段 B：链状醚 C7H16O3（26 原子、7 个位点）",
-    "legacy/uv.lock": "原仓库依赖锁文件（molecule-splicing-3d, rdkit>=2025.9.3）",
+    # 原仓库输入片段（源码不随项目分发）
+    "examples/original_repo/mol.mol": "原仓库输入片段 A：苯 C6H6（12 原子、6 个位点）",
+    "examples/original_repo/chain.mol": "原仓库输入片段 B：链状醚 C7H16O3（26 原子、7 个位点）",
 }
 
 
@@ -610,33 +607,6 @@ def gather_git() -> dict[str, Any]:
     }
 
 
-def gather_examples() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    from molassembly.fragments import FragmentLibrary
-
-    example_rows: list[dict[str, Any]] = []
-    try:
-        lib = FragmentLibrary.from_json(ROOT / "examples" / "fragments.json")
-        for frag in lib:
-            example_rows.append({
-                "id": frag.fragment_id, "name": frag.name, "smiles": frag.smiles,
-                "formula": frag.formula, "sites": len(frag.sites),
-                "classes": frag.props.get("n_site_classes", ""),
-            })
-    except Exception:
-        pass
-    legacy_rows: list[dict[str, Any]] = []
-    try:
-        legacy = FragmentLibrary.from_directory(ROOT / "legacy")
-        for frag in legacy:
-            legacy_rows.append({
-                "id": frag.fragment_id, "name": frag.name, "smiles": frag.smiles,
-                "formula": frag.formula, "sites": len(frag.sites),
-            })
-    except Exception:
-        pass
-    return example_rows, legacy_rows
-
-
 # --------------------------------------------------------------------------- #
 # 图表
 # --------------------------------------------------------------------------- #
@@ -683,8 +653,8 @@ def make_molecule_figure(out_dir: Path) -> Path | None:
         from rdkit.Chem import Draw
 
         specs = [
-            ("legacy/mol.mol: benzene (C6H6)", ROOT / "legacy" / "mol.mol", None),
-            ("legacy/chain.mol: ether (C7H16O3)", ROOT / "legacy" / "chain.mol", None),
+            ("examples/original_repo/mol.mol: benzene (C6H6)", ROOT / "examples" / "original_repo" / "mol.mol", None),
+            ("examples/original_repo/chain.mol: ether (C7H16O3)", ROOT / "examples" / "original_repo" / "chain.mol", None),
             ("demo product (5-ring chain)",
              None, "c1ccc(-c2ccc(-c3ccc(-c4ccc(-c5ccccc5)cc4)cc3)cc2)cc1"),
         ]
@@ -1160,7 +1130,7 @@ def chapter_limits(story: list[Any]) -> None:
         "身份：默认 InChIKey 不合并互变异构、不区分构象；如需这些语义用 identity 模块的 tautomer/connectivity 模式，或扩展 DB 列。",
         "多合成路线：同一最终分子当前只保留首条路线（唯一索引去重）；如需保留全部路线，可新增 product_routes 表。",
         "立体化学：拼接产生的新立体中心若未显式指定，身份中按未指定处理；如需立体异构体库需在生成阶段枚举/指定。",
-        "legacy：原仓库预组合产物已删除；只保留输入片段 mol.mol/chain.mol（另 4 个源码/锁文件），历史分析数据为删除前实测。",
+        "原仓库清理：预组合产物与原型源码均已删除，不再随项目分发；仅保留两个输入片段在 examples/original_repo/，历史分析数据为删除前实测/上游快照。",
     ]
     for item in items:
         story.append(Paragraph(escape("• " + item), STY["bullet"]))
@@ -1251,7 +1221,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if fig and fig.exists():
             story.append(Spacer(1, 4))
             story.append(Image(str(fig), width=CONTENT_W, height=CONTENT_W * 0.30))
-            story.append(Paragraph("图 9-1 片段与组合产物示意（legacy 输入片段 + 示例产物）", STY["caption"]))
+            story.append(Paragraph("图 9-1 片段与组合产物示意（原仓库输入片段 + 示例产物）", STY["caption"]))
     chapter_tests_bench(story, bench, fig_dir)
     chapter_limits(story)
     appendix_files(story, records)

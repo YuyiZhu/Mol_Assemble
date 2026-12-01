@@ -6,7 +6,7 @@
 
 ## 0. 项目背景（一句话）
 
-把原始 `legacy/main.py` 的「两分子按 X–H 位点 3D 拼接」原型，升级为
+把上游 `upstream/main.py`（Tiny-Cube/Molecule_Splicing_3D，MIT，源码不随本项目分发）的「两分子按 X–H 位点 3D 拼接」原型，升级为
 **core 逐层双侧扩张的分子组合系统**：`[frag-[frag-[frag-[core]_0-frag]_1-frag]_2-frag]_n`，
 配套 SQLite 数据库（CRUD + 去重）、结构合理性评估（合理性/可合成性/位阻/平面性）、
 并行组合引擎、片段级可追溯性。
@@ -19,7 +19,7 @@
 - 代码风格：`from __future__ import annotations`，全量 type hints，模块 docstring 中文 + 关键注释中文。
   库模块**禁止 print**（CLI 除外），需要日志用 `logging`。
 - 函数必须**确定性**：同输入同输出；不要用全局可变状态（进程池 worker 允许一次性初始化缓存）。
-- 禁止网络访问、禁止读取 `/home/dav` 之外的路径、禁止修改 `legacy/`（仅参考阅读）。
+- 禁止网络访问、禁止读取 `/home/dav` 之外的路径；上游原型源码不随本项目分发（不修改 `upstream/` 快照）。
 - 不要运行 `git` 命令（Lead 统一提交）。
 - 数值必须是 JSON 可序列化（numpy 标量需转 `float`/`int`）。
 - 测试必须可离线、快速（单文件 < 30 s），用 `tmp_path`、不写项目目录外文件。
@@ -234,8 +234,9 @@ SQLite 要求：
 3. **CLI 增量**：`identify`（多标识输出/`--mode`/`--compare-smiles|--compare-mol`/`--json`）；
    `fragments export --db --out [--ids]`（DB→fragments.json）；`fragments validate --db [--json] [--strict]`
    （组分/3D/位点数/核心·内层·端基可用性）；包入口 `molassembly/__main__.py` 支持 `python -m molassembly`。
-4. **legacy 清理**：`legacy/A_B_merged_180.mol`（原仓库预组合产物）已删除；只保留原仓库输入片段
-   `mol.mol`（苯）与 `chain.mol`（链状醚），可直接 `fragments import --dir legacy/` 导入；其余为原型源码/锁文件。
+4. **原仓库清理**：预组合产物 `A_B_merged_180.mol` 已删除；原型源码/锁文件**不再随本项目分发**
+   （上游 MIT 仓库可获取）；原仓库的两个输入片段保留在 `examples/original_repo/`，可直接
+   `fragments import --dir examples/original_repo/` 导入。
    历史分析文档中的相关测量值均标注"删除前实测"。
 5. **报告生成**：`scripts/build_report.py`（新增）自动采集文件结构/API/CLI/测试/基准，用 reportlab 生成
    `docs/molassembly_技术报告.pdf`（中文字体 WQY Zen Hei 子集嵌入，可复现）。

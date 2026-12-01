@@ -2,7 +2,7 @@
 
 **Core-fragment layer-wise 3D molecular assembly** —— 从一个核心出发，左右两侧逐层接上片段，构建 `[frag-[frag-[frag-[core]_0-frag]_1-frag]_2-frag]_n` 形式的分子组合；配套 SQLite 数据库（CRUD + 去重）、结构合理性评估、并行组合引擎与片段级可追溯性。
 
-> 本项目由原型仓库 **Molecule_Splicing_3D**（`legacy/`，两分子 3D 向量对齐拼接）升级而来。
+> 本项目由原型仓库 **[Molecule_Splicing_3D](https://github.com/Tiny-Cube/Molecule_Splicing_3D)**（MIT，两分子 3D 向量对齐拼接）升级而来；原型源码不再随本项目分发，其两个输入片段保留在 `examples/original_repo/`。
 > 原型分析见 [docs/01_repo_analysis.md](docs/01_repo_analysis.md)，改进方案见 [docs/02_improvement_plan.md](docs/02_improvement_plan.md)。
 
 ---
@@ -160,7 +160,7 @@ molecule_assemble/
 │   ├── test_provenance.py
 │   ├── test_config.py
 │   ├── test_identity.py
-│   ├── test_legacy.py
+│   ├── test_original_repo.py
 │   └── test_cli.py
 ├── examples/                     # 示例片段库（由 demo / scripts/make_examples.py 生成）
 │   ├── fragments/                # 10 个示例片段 .mol（苯/吡啶/噻吩/呋喃…）
@@ -171,11 +171,9 @@ molecule_assemble/
 │   ├── make_examples.py          # 生成 examples/ 示例片段与配置
 │   ├── benchmark.py              # 性能基准（微基准/并行扩展性/确定性；输出 docs/04_benchmark_data.md）
 │   └── build_report.py           # 生成 docs/molassembly_技术报告.pdf（技术报告）
-└── legacy/                       # 原始原型存档：只读参考，不参与构建/测试
-    ├── main.py
-    ├── getBackboneMergedPoint.py
-    ├── mol.mol / chain.mol        # 仅保留原仓库输入片段（原组合产物已按需求删除）
-    └── uv.lock
+└── examples/original_repo/       # 原仓库输入片段（示例数据；原型源码不再内置）
+    ├── mol.mol                   # 原仓库输入片段 A：苯 C6H6
+    └── chain.mol                 # 原仓库输入片段 B：链状醚 C7H16O3
 ```
 
 > `tests/` 中部分测试文件随对应模块交付；`examples/` 可随时用 `python3 scripts/make_examples.py` 重建。以仓库实际文件为准。
@@ -524,7 +522,7 @@ with Database("demo_output/molassembly.db") as db:
 | 确定性 | 同配置 + 同片段库 → 同产物集合与顺序；片段 3D 生成使用 `FragmentLibrary(seed=0xF00D)`（不属于 `AssemblyConfig`）；拼接无随机性；延伸位点选择基于**拓扑距离 + 对称序/原子索引确定性 tie-break**（不依赖 3D 构象，同一片段库经 JSON 往返/多 workers 结果一致） |
 | 依赖 | 仅标准库 + `rdkit` + `numpy`；库模块不 `print`（CLI 除外），日志用 `logging` |
 | 数据格式 | 入库/接口返回值必须 JSON 可序列化（numpy 标量显式转 float/int） |
-| 禁止项 | 不访问网络、不读取项目外路径、不修改 `legacy/` |
+| 禁止项 | 不访问网络、不读取项目外路径、不修改原仓库快照（源码不随项目分发） |
 
 ---
 
@@ -546,11 +544,11 @@ python3 -m pytest tests/test_provenance.py -q
 python3 -m pytest tests/test_assembly.py -q
 python3 -m pytest tests/test_config.py -q
 python3 -m pytest tests/test_identity.py -q
-python3 -m pytest tests/test_legacy.py -q
+python3 -m pytest tests/test_original_repo.py -q
 python3 -m pytest tests/test_cli.py -q
 ```
 
-当前测试套件共 **158 个测试全部通过**（`python3 -m pytest tests/ -q`；collect 分项：chem 24 / assess 44 / db 26 / assembly 15 / provenance 12 / fragments 11 / cli 9 / config 6 / identity 9 / legacy 2）。约定：测试离线、快速（单文件 < 30 s）、使用 `tmp_path`、不写项目目录外文件。
+当前测试套件共 **158 个测试全部通过**（`python3 -m pytest tests/ -q`；collect 分项：chem 24 / assess 44 / db 26 / assembly 15 / provenance 12 / fragments 11 / cli 9 / config 6 / identity 9 / original_repo 2）。约定：测试离线、快速（单文件 < 30 s）、使用 `tmp_path`、不写项目目录外文件。
 
 **性能基准**（方法学与指标定义见 [docs/04_benchmark.md](docs/04_benchmark.md)；原始数据待 `docs/04_benchmark_data.md`）：
 
@@ -570,7 +568,7 @@ python3 scripts/benchmark.py --out docs/04_benchmark_data.md
 
 **已实现并经过集成验证（以代码为准）**：数据模型/配置（`models.py`/`config.py`）、单步拼接与位点识别（`chem.py`）、片段库（`fragments.py`）、**多套唯一标识/多语义去重键（`identity.py`）**、结构评估（`assess.py`）、SQLite 数据层（`db.py`，含 `existing_smiles` SMILES 兜底去重与索引）、逐层并行组合（`assembly.py`）、溯源/回放/导出（`provenance.py`）、命令行（`cli.py` + `__main__.py`，新增 `identify`/`fragments export`/`fragments validate`）、示例片段与配置生成（`examples.py` + `scripts/make_examples.py`）。
 
-本轮要点：**身份计算剔除 3D 构象/atom map**（InChI 不再因构象差异产生不同 key）；InChI 失败时最终产物跨 run 去重使用 canonical SMILES 兜底；**legacy 清理**为仅保留原仓库输入片段 `mol.mol`/`chain.mol`（原组合产物 `A_B_merged_180.mol` 已删除，见「已知限制」）；`python3 -m molassembly.cli demo --workdir /tmp/demo_test --layers 2 --workers 4 --force` 已由项目维护者端到端验证通过（片段→组合→评估→去重→查询→追溯回放→导出，4568 拼接/2078 产物/570 arm）；`python3 -m pip wheel --no-deps .` 可构建 `molassembly-0.2.0` wheel，安装后 `molassembly --help` 可用；`python3 -m pytest tests/ -q` 当前 **158 passed**。
+本轮要点：**身份计算剔除 3D 构象/atom map**（InChI 不再因构象差异产生不同 key）；InChI 失败时最终产物跨 run 去重使用 canonical SMILES 兜底；**原仓库清理**：预组合产物与原型源码均已删除、不再随项目分发，仅保留两个输入片段于 `examples/original_repo/`（见「已知限制」）；`python3 -m molassembly.cli demo --workdir /tmp/demo_test --layers 2 --workers 4 --force` 已由项目维护者端到端验证通过（片段→组合→评估→去重→查询→追溯回放→导出，4568 拼接/2078 产物/570 arm）；`python3 -m pip wheel --no-deps .` 可构建 `molassembly-0.2.0` wheel，安装后 `molassembly --help` 可用；`python3 -m pytest tests/ -q` 当前 **158 passed**。
 
 **已知限制**：
 
@@ -580,9 +578,9 @@ python3 scripts/benchmark.py --out docs/04_benchmark_data.md
 - SQLite 单写者：组合主进程串行写库，worker 不写库；
 - `store_intermediates` 在 `layers>0` 时必须为 `true`（线性链 `parent_id`/回放依赖真实中间节点；显式 `false` 会被拒绝；`layers=0` 无中间态可存）；中间态入库使 DB 体积随节点数增长，轻量中间态为未来优化方向；
 - **本文档不承诺任何性能数字**（绝对耗时随环境变化）；并发效率/吞吐/内存的实际数据以 [docs/04_benchmark.md](docs/04_benchmark.md) 的正式实测为准（含 1/2/4/8 workers 扩展性与确定性校验）；
-- `legacy/` 为原始原型存档，仅参考阅读，不被构建/测试引用；其中**只保留原仓库自带的两个输入片段**
-  `mol.mol`、`chain.mol`（原预组合产物 `A_B_merged_180.mol` 已按需求删除），可直接导入：
-  `python3 -m molassembly.cli fragments import --db out/m.db --dir legacy/`。
+- 原仓库（Tiny-Cube/Molecule_Splicing_3D，MIT）的**原型源码与预组合产物均已删除、不再随本项目分发**；
+  仅保留其两个输入片段于 `examples/original_repo/`（`mol.mol` 苯、`chain.mol` 链状醚），可直接导入：
+  `python3 -m molassembly.cli fragments import --db out/m.db --dir examples/original_repo/`。
 
 ---
 
@@ -605,4 +603,5 @@ python3 scripts/benchmark.py --out docs/04_benchmark_data.md
 
 本项目采用 **MIT License**，见根目录 [LICENSE](LICENSE)（Copyright © 2026 Tiny-Cube）。
 
-原始原型 `Molecule_Splicing_3D` 同样以 MIT 协议发布，其源码以只读存档形式保留在 `legacy/` 中，作为本项目的算法来源与对照；`legacy/` 不参与构建、不随包分发。
+原始原型 [Molecule_Splicing_3D](https://github.com/Tiny-Cube/Molecule_Splicing_3D) 同样以 MIT 协议发布，是本项目的算法来源与对照；
+其源码不随本项目分发（可访问上游仓库），本项目仅保留其两个输入片段作为示例数据。

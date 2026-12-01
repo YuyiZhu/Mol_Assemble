@@ -1,8 +1,14 @@
 # 01 · 原始仓库分析：Molecule_Splicing_3D
 
 > **文档定位**：对原始原型仓库（两分子 3D 向量对齐拼接）的完整技术分析，作为新系统 `molassembly` 的设计依据。
-> **分析对象**：存档目录 `legacy/`（`main.py` 438 行、`getBackboneMergedPoint.py` 187 行、原输入片段 `mol.mol`/`chain.mol`、`uv.lock`；原预组合产物 `A_B_merged_180.mol` 已按项目需求删除，相关数字为删除前实测）以及**重写前**的旧版 `README.md`（157 行历史版本；当前 `README.md` 已由本任务整体重写）。
-> **证据口径**：所有代码引用均给出 `文件:行号`；示例分子中的原子数、分子式、位点列表、夹角、键长等数字，均为对 `legacy/*.mol` 的**只读** RDKit 复核结果（见附录 A；其中 `A_B_merged_180.mol` 为**删除前**实测，该文件现已不存在），不是性能基准数字。
+> **分析对象**：上游仓库 [Tiny-Cube/Molecule_Splicing_3D](https://github.com/Tiny-Cube/Molecule_Splicing_3D)（MIT）的只读快照
+> （`main.py` 438 行、`getBackboneMergedPoint.py` 187 行、原输入片段 `mol.mol`/`chain.mol`、`uv.lock`；
+> 原预组合产物 `A_B_merged_180.mol` 已删除，相关数字为删除前实测）以及**重写前**的旧版 `README.md`（157 行历史版本）。
+> **重要**：原型源码**不再随本项目分发**；本文中所有 `upstream/xxx:行号` 引用指向上游仓库快照路径（便于按上游源码复核），
+> 本项目只在 `examples/original_repo/` 中保留了原仓库的两个输入片段 `mol.mol`、`chain.mol`（可直接导入使用）。
+> **证据口径**：所有代码引用均给出 `文件:行号`（相对上游快照）；示例分子中的原子数、分子式、位点列表、夹角、键长等数字，
+> 均为对原仓库 `mol.mol`/`chain.mol`（现位于 `examples/original_repo/`）的**只读** RDKit 复核结果（见附录 A；
+> 其中 `A_B_merged_180.mol` 为**删除前**实测，该文件已不存在），不是性能基准数字。
 > **结论先行**：原型的「X–H 位点 + 反向平行向量对齐 + 刚性变换 + 合并删 H 成键」几何思路是正确且可复用的；但存在 1 个会破坏手性的数学错误（`-I` 镜像矩阵）、多处位点规则缺陷、索引语义矛盾，以及去重/数据库/评估/并行/片段溯源能力的整体缺失，距离「core 逐层双侧扩张组合系统」有系统性差距。逐项问题见 §5。
 
 ---
@@ -17,12 +23,12 @@
 
 | 能力 | 实现位置 | 说明 |
 |---|---|---|
-| 读取 `.mol/.sdf/.pdb` 并保留显式 H 与 3D 坐标 | `legacy/main.py:32-66` | `removeHs=False` + 手动 `SanitizeMol` |
-| 自动扫描候选 X–H 位点（C/N） | `legacy/getBackboneMergedPoint.py:33-82` | 规则见 §3.3 |
-| 按对称性对位点分组（未被主流程使用） | `legacy/getBackboneMergedPoint.py:85-140` | CanonicalRank 分组 |
-| Rodrigues 旋转 + 刚性平移，把 B 的 X–H 向量转到 `-vecA` | `legacy/main.py:138-186`, `188-224` | 数学核心，见 §3.4–3.6 |
-| 合并两分子、删冗余 H、成新键、`SanitizeMol` | `legacy/main.py:343-384` | RDKit `CombineMols` + `EditableMol` |
-| 输出一个 V2000 `.mol` 文件 | `legacy/main.py:386-401` | 默认单键、键长 1.54 Å |
+| 读取 `.mol/.sdf/.pdb` 并保留显式 H 与 3D 坐标 | `upstream/main.py:32-66` | `removeHs=False` + 手动 `SanitizeMol` |
+| 自动扫描候选 X–H 位点（C/N） | `upstream/getBackboneMergedPoint.py:33-82` | 规则见 §3.3 |
+| 按对称性对位点分组（未被主流程使用） | `upstream/getBackboneMergedPoint.py:85-140` | CanonicalRank 分组 |
+| Rodrigues 旋转 + 刚性平移，把 B 的 X–H 向量转到 `-vecA` | `upstream/main.py:138-186`, `188-224` | 数学核心，见 §3.4–3.6 |
+| 合并两分子、删冗余 H、成新键、`SanitizeMol` | `upstream/main.py:343-384` | RDKit `CombineMols` + `EditableMol` |
+| 输出一个 V2000 `.mol` 文件 | `upstream/main.py:386-401` | 默认单键、键长 1.54 Å |
 
 ### 1.3 它不能做什么（摘要，详细证据见 §4、§5）
 
@@ -59,33 +65,34 @@ Molecule_Splicing_3D（原型）                 molassembly（目标系统）
 
 | 路径 | 行数/大小 | 角色 | 结论 |
 |---|---|---|---|
-| `legacy/main.py` | 438 行 | 拼接主程序（加载、位点、旋转、变换、合并成键、输出、`__main__` 示例） | 算法核心可用，但含 P01 手性错误及多类工程缺陷 |
-| `legacy/getBackboneMergedPoint.py` | 187 行 | 位点识别 + 对称性分组 + 演示脚本 | 规则过窄；演示脚本引用不存在的输入文件 |
-| `legacy/mol.mol` | 29 行 | 示例输入 A | 苯 `C6H6`，12 原子，6 个位点（实测） |
-| `legacy/chain.mol` | 56 行 | 示例输入 B | 链状醚 `C7H16O3`，26 原子，5 个位点（实测） |
-| `legacy/A_B_merged_180.mol` | 77 行 | 原示例输出（**已按项目要求删除**） | 36 原子/36 键，`C13H20O3`，新键 1.54 Å（删除前实测） |
-| `legacy/uv.lock` | 55320 B | 依赖锁文件 | 项目名 `molecule-splicing-3d`，`requires-python = ">=3.11"` |
+| `upstream/main.py` | 438 行 | 拼接主程序（加载、位点、旋转、变换、合并成键、输出、`__main__` 示例） | 算法核心可用，但含 P01 手性错误及多类工程缺陷 |
+| `upstream/getBackboneMergedPoint.py` | 187 行 | 位点识别 + 对称性分组 + 演示脚本 | 规则过窄；演示脚本引用不存在的输入文件 |
+| `upstream/mol.mol` | 29 行 | 示例输入 A | 苯 `C6H6`，12 原子，6 个位点（实测） |
+| `upstream/chain.mol` | 56 行 | 示例输入 B | 链状醚 `C7H16O3`，26 原子，5 个位点（实测） |
+| `upstream/A_B_merged_180.mol` | 77 行 | 原示例输出（**已按项目要求删除**） | 36 原子/36 键，`C13H20O3`，新键 1.54 Å（删除前实测） |
+| `upstream/uv.lock` | 55320 B | 依赖锁文件 | 项目名 `molecule-splicing-3d`，`requires-python = ">=3.11"` |
 | 旧版 `README.md`（重写前，历史） | 157 行 | 原型说明文档；本任务已整体重写，旧内容仅作 §2.5 证据 | 引用不存在的 `merge_molecules.py`，多处与代码矛盾 |
-| `legacy/README.md` | — | 不存在 | 旧 README 实际在根目录，见 §2.5 |
-| `legacy/pyproject.toml` | — | 不存在 | 只有 `uv.lock`，所以旧 README 的 `uv sync` 无法在 `legacy/` 内直接工作 |
+| `upstream/README.md` | — | 不存在 | 旧 README 实际在根目录，见 §2.5 |
+| `upstream/pyproject.toml` | — | 不存在 | 只有 `uv.lock`，所以旧 README 的 `uv sync` 无法在 `upstream/` 内直接工作 |
 
-> **项目清理说明（v0.2.1）**：按项目需求，`legacy/` 现在**只保留原仓库提供的两个输入片段**
-> `mol.mol`、`chain.mol`；原仓库预先组合好的产物 `A_B_merged_180.mol` 已删除
-> （组合结果应由 `molassembly` 现场生成、不保留第三方预组合文件）。
-> 本文中涉及该文件的所有测量值均来自**删除前**的只读实测，仅作为分析证据保留。
-> 这两个原始片段可直接导入新系统作为构建模块：
-> `python3 -m molassembly.cli fragments import --db out/m.db --dir legacy/`
+> **项目清理说明（v0.2.2）**：按项目需求，原型源码（`upstream/main.py`、`upstream/getBackboneMergedPoint.py`、
+> `upstream/uv.lock`）**不再随本项目分发**（上游 MIT 仓库可通过上面的链接获取）；原仓库预先组合好的产物
+> `A_B_merged_180.mol` 也已删除（组合结果由 `molassembly` 现场生成）。
+> 原仓库的两个**输入片段**保留为示例数据，位于 `examples/original_repo/`，可直接导入新系统作为构建模块：
+> `python3 -m molassembly.cli fragments import --db out/m.db --dir examples/original_repo/`
 > （实测得到 2 个片段：苯 `C6H6`/6 位点、链状醚 `C7H16O3`/7 位点）。
+> 下文中出现的 `upstream/xxx` 均为上游快照路径（未随本项目分发），`upstream/*.mol` 的实测数据对应
+> 现位于 `examples/original_repo/` 的两个片段。
 
-### 2.2 `legacy/main.py`（438 行）
+### 2.2 `upstream/main.py`（438 行）
 
 #### 2.2.1 模块头部声明（与实现对照）
 
 | 声明 | 证据 | 实际情况 |
 |---|---|---|
-| 「最终输出标准 `.xyz` 格式文件」 | `legacy/main.py:7`、`:257` | 实际写 `.mol`：`:389` 拼扩展名、`:394` `Chem.MolToMolFile` |
+| 「最终输出标准 `.xyz` 格式文件」 | `upstream/main.py:7`、`:257` | 实际写 `.mol`：`:389` 拼扩展名、`:394` `Chem.MolToMolFile` |
 | 「角度 180° 反向平行」 | `:5-7`、`:296-301` | 几何目标正确，但特殊分支用 `-I`，见 P01 |
-| 依赖「RDKit (>=2025.9.3)」 | `:15` | 与 `legacy/uv.lock` 一致 |
+| 依赖「RDKit (>=2025.9.3)」 | `:15` | 与 `upstream/uv.lock` 一致 |
 | 通过裸导入使用位点模块 | `:25` `from getBackboneMergedPoint import ...` | 依赖脚本所在目录进入 `sys.path`；以包/模块方式运行时失败 |
 
 #### 2.2.2 函数职责表
@@ -109,14 +116,14 @@ Molecule_Splicing_3D（原型）                 molassembly（目标系统）
 5. **刚性变换**：绕原点旋转 B（`:310`）→ 算平移使 `Xb` 落到 `Xa + 1.54·vecA`（`:312-322`）→ 打印校验距离与向量夹角（`:324-341`）。
 6. **合并成键**：`CombineMols`（`:348`）→ `AddBond(Xa, Xb+numA)`（`:357-363`）→ 删两个位点 H（`:369-378`）→ `SanitizeMol`（`:383`）→ 写出 `.mol`（`:389-401`）。
 
-### 2.3 `legacy/getBackboneMergedPoint.py`（187 行）
+### 2.3 `upstream/getBackboneMergedPoint.py`（187 行）
 
 | 函数 | 位置 | 规则/行为 | 问题 |
 |---|---|---|---|
 | `load_mol` | `:15-30` | 只接受小写 `.mol`，参数 `removeHs=False, sanitize=True` | 与 `main.py` 的同名函数语义不同（重复实现、行为不一致） |
 | `find_potential_merging_sites` | `:33-82` | 遍历原子，找带显式 H 的非 H 原子；先算 `degree = GetDegree() − explicit_h`（`:69-70`）；**C：`2 ≤ degree ≤ 3`**（`:74-76`）；**N：`degree == 2`**（`:78-80`）；**没有 O/S/卤素**；返回 `{"c_sites": [(idx, [h_idx...]), ...], "n_sites": [...]}` | 规则与文档/化学直觉多处不符，见 P03；不检查杂化、芳香性、价态可行性、对称性去重；若输入分子没有显式 H（如直接从 SMILES 来）会静默返回空位点 |
 | `get_symm_sites` | `:85-140` | `CanonicalRankAtoms(breakTies=False)` 分组（`:106`）；同样 C/N 规则（`:124-134`）；返回 `{"c_symm_dict": [[...], ...], "n_symm_dict": [...]}` | 未被 `main.py` 调用；docstring 称「按对称序排序」（`:136-138`），实现是 `sorted(dict.values())` 按原子索引列表排序（`:137-140`），注释与实现不符；`has_h` 只认显式 H（`:118`） |
-| `__main__` 演示 | `:147-185` | 读取 `ph.mol`、`c6.mol` | **这两个文件在 `legacy/` 中不存在**（实测缺失），脚本直接运行即失败；即使存在，`:166/:171` 的 `seits['c_sites'][0][1][0]` 在空位点时抛 `IndexError` |
+| `__main__` 演示 | `:147-185` | 读取 `ph.mol`、`c6.mol` | **这两个文件在 `upstream/` 中不存在**（实测缺失），脚本直接运行即失败；即使存在，`:166/:171` 的 `seits['c_sites'][0][1][0]` 在空位点时抛 `IndexError` |
 
 ### 2.4 示例数据文件（只读实测）
 
@@ -127,7 +134,7 @@ Molecule_Splicing_3D（原型）                 molassembly（目标系统）
 | `A_B_merged_180.mol`（已删除，删除前实测） | 36（16 重原子） | `C13H20O3` | 由 12 + 26 − 2 个位点 H 得到；36 根键；**新键为原子 0–15，键长 1.540 Å**；产物 SMILES 为「苯基接在链端 CH2 上」的醚 |
 | `uv.lock` | — | — | `name = "molecule-splicing-3d"`、`requires-python = ">=3.11"`、`rdkit >=2025.9.3` |
 
-**交叉矛盾（重要）**：`main.py:433` 硬编码 `pairB=(4, 5)`，即把「链端 CH3 的某个 H」当作偶联位点；而同一个仓库的位点识别器 `find_potential_merging_sites` 明确排除了 `degree == 1` 的端基碳（`legacy/getBackboneMergedPoint.py:75`），所以**示例用法选中的位点，按仓库自己的位点规则是无效位点**。这说明原型的「位点识别」与「实际拼接入口」之间没有任何契约约束，是两套各自为政的逻辑。
+**交叉矛盾（重要）**：`main.py:433` 硬编码 `pairB=(4, 5)`，即把「链端 CH3 的某个 H」当作偶联位点；而同一个仓库的位点识别器 `find_potential_merging_sites` 明确排除了 `degree == 1` 的端基碳（`upstream/getBackboneMergedPoint.py:75`），所以**示例用法选中的位点，按仓库自己的位点规则是无效位点**。这说明原型的「位点识别」与「实际拼接入口」之间没有任何契约约束，是两套各自为政的逻辑。
 
 ### 2.5 旧 README（重写前的根目录 `README.md`，157 行）
 
@@ -139,13 +146,13 @@ Molecule_Splicing_3D（原型）                 molassembly（目标系统）
 
 | # | 旧 README 说法 | 证据 | 代码/仓库事实 |
 |---|---|---|---|
-| 1 | 简单拼接工具 `merge_molecules.py`，含 `--info`、位置参数用法 | `旧 README:75-93`, `:126` | `legacy/merge_molecules.py` **不存在**（实测缺失）；文件结构图也把不存在的文件画进树里 |
+| 1 | 简单拼接工具 `merge_molecules.py`，含 `--info`、位置参数用法 | `旧 README:75-93`, `:126` | `upstream/merge_molecules.py` **不存在**（实测缺失）；文件结构图也把不存在的文件画进树里 |
 | 2 | `pairA`/`pairB` 是 0-based | `旧 README:41`, `:151` | `main.py:229-230` 注释写「1 开始索引」；`get_H_nonH` docstring 写 1-based 且称自动转 0-based（`main.py:71-86`）；代码实际没有 `-1` 转换，按 0-based 使用（`main.py:94-101`） |
 | 3 | 输出格式 `.mol` | `旧 README:43` | `main.py:7`、`:257` 写 `.xyz`；代码写 `.mol`（`:389-394`） |
-| 4 | Python >= 3.8 | `旧 README:17` | `legacy/uv.lock:3` `requires-python = ">=3.11"`；新 `pyproject.toml` 也是 3.11 |
+| 4 | Python >= 3.8 | `旧 README:17` | `upstream/uv.lock:3` `requires-python = ">=3.11"`；新 `pyproject.toml` 也是 3.11 |
 | 5 | 示例输出「碳原子 (sp3, degree=3, ≥1H)」「氮原子 (degree=3, 1H)」 | `旧 README:66-72` | 代码 C 允许 `degree ∈ {2,3}`（`getBackboneMergedPoint.py:75`），**包括芳香 sp2 碳**（实测苯 6 个位点全部命中）；N 仅 `degree == 2`（`:79`），与其自身示例的 `degree=3` 矛盾 |
 | 6 | 位点是非 H 原子（C、N、O、S 等） | `旧 README:136` | 代码只处理 C 和 N（`:74-80`），**没有 O/S/卤素** |
-| 7 | 文件结构图含 `merge_molecules.py` | `旧 README:121-130` | 实际（清理前）`legacy/` 有 `mol.mol`、`chain.mol`、`A_B_merged_180.mol` 等示例，却没列；`legacy/` 也没有 `pyproject.toml`，`uv sync` 无法在存档目录内直接工作；当前已只保留输入片段 |
+| 7 | 文件结构图含 `merge_molecules.py` | `旧 README:121-130` | 实际（清理前）`upstream/` 有 `mol.mol`、`chain.mol`、`A_B_merged_180.mol` 等示例，却没列；`upstream/` 也没有 `pyproject.toml`，`uv sync` 无法在存档目录内直接工作；当前已只保留输入片段 |
 
 > 结论：新 `README.md` 必须整体重写；旧 README 只能作为「原型曾声称什么」的历史材料，不能沿用其命令/文件/规则描述。
 
@@ -185,7 +192,7 @@ Molecule_Splicing_3D（原型）                 molassembly（目标系统）
 
 ### 3.2 加载：为什么必须保留显式 H
 
-拼接的「手柄」就是 X–H 键：H 既提供方向向量，又是成键后必须删除的原子。因此 `removeHs=False` 是算法前提（`legacy/main.py:40`）。原实现先 `sanitize=False` 读入、成键前再统一 `SanitizeMol`（`:47`、`:65`），这个「读取—拼接—统一 sanitize」的顺序对 3D 工况是合理的，新系统应保留。
+拼接的「手柄」就是 X–H 键：H 既提供方向向量，又是成键后必须删除的原子。因此 `removeHs=False` 是算法前提（`upstream/main.py:40`）。原实现先 `sanitize=False` 读入、成键前再统一 `SanitizeMol`（`:47`、`:65`），这个「读取—拼接—统一 sanitize」的顺序对 3D 工况是合理的，新系统应保留。
 
 ### 3.3 位点识别规则
 
@@ -230,13 +237,13 @@ R = I + sinθ·K + (1 − cosθ)·K²
 
 对一般位置（`v1` 与 `v2` 不共线）该公式给出 det=+1 的真旋转，旋转 B 不会改变其内部几何与手性。原实现的两个特殊分支是问题所在：
 
-| 分支 | 条件（`legacy/main.py:165-168`） | 返回 | 数学性质 | 评价 |
+| 分支 | 条件（`upstream/main.py:165-168`） | 返回 | 数学性质 | 评价 |
 |---|---|---|---|---|
 | 已同向 | `allclose(v1, v2)` | `I` | det=+1 | 正确：不需要旋转 |
 | 已反向 | `allclose(v1, -v2)` | `-I` | **det=−1**，空间点反射（镜像） | **错误**：这不是 180° 真旋转，会把 B 变成镜像，见 P01 |
 | 一般情况 | 其他 | Rodrigues 公式 | det=+1 | 正确（但近平行时数值鲁棒性差，见 P06） |
 
-> 注意分支语义：调用处 `v1 = vecB_norm`、`v2 = −vecA_norm`（`legacy/main.py:299-301`），所以「`v1 ≈ −v2`」实际等价于「`vecB ≈ vecA`」，即**两根 X–H 键方向相同**（而不是函数 docstring 字面写的「v1 与 v2 反向」）。命名与注释的错位进一步掩盖了 bug。
+> 注意分支语义：调用处 `v1 = vecB_norm`、`v2 = −vecA_norm`（`upstream/main.py:299-301`），所以「`v1 ≈ −v2`」实际等价于「`vecB ≈ vecA`」，即**两根 X–H 键方向相同**（而不是函数 docstring 字面写的「v1 与 v2 反向」）。命名与注释的错位进一步掩盖了 bug。
 
 ### 3.6 刚性变换（旋转 + 平移）
 
@@ -375,7 +382,7 @@ R = I + sinθ·K + (1 − cosθ)·K²
 
 ### P01【高】反向特殊分支返回 `-I`，产物被镜像，手性与立体化学错误
 
-- **证据**：`legacy/main.py:167-168`
+- **证据**：`upstream/main.py:167-168`
   ```python
   if np.allclose(v1, -v2):
       return -np.eye(3)  # 两向量反向，180° 旋转
@@ -391,9 +398,9 @@ R = I + sinθ·K + (1 − cosθ)·K²
 ### P02【高】输入索引的 1-based / 0-based 文档自相矛盾，代码无转换
 
 - **证据**：
-  - `legacy/main.py:71-86`：docstring 写「从 1-based 索引对识别」「自动将用户输入的 1-based 索引转换为程序使用的 0-based 索引」——但 `get_H_nonH` 内**没有任何 `−1` 操作**（`:89-116`）；
-  - `legacy/main.py:229-230`：注释「`pairA` (54,5) - 1 开始索引」；而同一函数的参数说明 `:242-243` 写「0-based」；
-  - `legacy/main.py:94-101`：边界校验按 `0 ~ num_atoms−1` 处理；
+  - `upstream/main.py:71-86`：docstring 写「从 1-based 索引对识别」「自动将用户输入的 1-based 索引转换为程序使用的 0-based 索引」——但 `get_H_nonH` 内**没有任何 `−1` 操作**（`:89-116`）；
+  - `upstream/main.py:229-230`：注释「`pairA` (54,5) - 1 开始索引」；而同一函数的参数说明 `:242-243` 写「0-based」；
+  - `upstream/main.py:94-101`：边界校验按 `0 ~ num_atoms−1` 处理；
   - 根 `旧 README:41`、`:151`：写 0-based；
   - 实例：`main.py:433` 传入 `pairB=(4,5)`，实测对应 `chain.mol` 的 C4–H5（0-based），可正常执行。
 - **影响**：用户若按 `get_H_nonH` docstring 传 1-based，程序会静默错位一个原子：或把相邻非 H 原子当 H（抛「无唯一 H/非 H 组合」），或把别的 H 当成位点 H 删掉，得到错误连接甚至不可 sanitize 的结构；这是仓库内部「文档之间也不一致」的典型。
@@ -401,7 +408,7 @@ R = I + sinθ·K + (1 − cosθ)·K²
 
 ### P03【高】位点识别规则缺陷：元素、杂化、价态、对称性与状态管理
 
-- **证据**：`legacy/getBackboneMergedPoint.py:74-80`
+- **证据**：`upstream/getBackboneMergedPoint.py:74-80`
   ```python
   if atomic_num == 6:
       if degree <= 3 and degree > 1:      # C：2 或 3
@@ -423,7 +430,7 @@ R = I + sinθ·K + (1 − cosθ)·K²
 ### P04【高】文档与代码不一致（旧 README 引用不存在的文件、索引/输出/版本/规则多处矛盾）
 
 - **证据**：见 §2.5 表格。最关键三条：
-  1. **`merge_molecules.py` 不存在**：`旧 README:75-93`（用法）、`:126`（文件结构）都引用了它，但 `legacy/` 实测没有该文件——按旧 README 操作会直接失败；
+  1. **`merge_molecules.py` 不存在**：`旧 README:75-93`（用法）、`:126`（文件结构）都引用了它，但 `upstream/` 实测没有该文件——按旧 README 操作会直接失败；
   2. **索引语义矛盾**：`旧 README:41/151` 说 0-based，`main.py:229-230/71-86` 说 1-based；
   3. **输出格式矛盾**：`main.py:7/257` 说 `.xyz`，`旧 README:43` 说 `.mol`，代码写 `.mol`（`main.py:389-394`）。
   4. 另有：Python 版本（README ≥3.8 vs `uv.lock` ≥3.11）、位点规则示例（README sp3/degree=3 vs 代码含 sp2/degree∈{2,3}、N degree=2）、元素范围（README 含 O/S vs 代码仅 C/N）。
@@ -432,14 +439,14 @@ R = I + sinθ·K + (1 − cosθ)·K²
 
 ### P05【中高】不校验两原子是否真的成键，也不校验位点化学可行性
 
-- **证据**：`legacy/main.py:109-116` 只判断原子序数，不调用 `GetBondBetweenAtoms` 或检查键型/键长；随后直接用 `Ha − Xa` 当"键方向"（`:289-290`），并 `RemoveAtom(Ha)`（`:369-378`）。
+- **证据**：`upstream/main.py:109-116` 只判断原子序数，不调用 `GetBondBetweenAtoms` 或检查键型/键长；随后直接用 `Ha − Xa` 当"键方向"（`:289-290`），并 `RemoveAtom(Ha)`（`:369-378`）。
 - **影响**：传入非成键的 (X, H) 对时，方向向量无物理意义；删掉的 H 可能根本不在 X 上 → X 的价态不降反升或其它原子缺 H，`SanitizeMol`（`:383`）抛异常（未捕获）或产生化学上错误的结构；也允许 H 与 X 相邻但属于不同官能团、或 X 已无 H 可删的边界情况。
 - **修复方向**：位点扫描与拼接入口都强制校验「X–H 之间存在单键」、成键后价态合法；失败走评估 reject/异常契约而不是静默继续。
 
 ### P06【中】旋转数值鲁棒性不足
 
 - **证据**：
-  - `normalize_vector` 对零/近零向量原样返回（`legacy/main.py:136`）；
+  - `normalize_vector` 对零/近零向量原样返回（`upstream/main.py:136`）；
   - 近反平行时 `cross` 接近零，`k = cross / cross_norm`（`:172-174`）方向由浮点噪声决定；
   - 无 `det(R)`/正交性校验（`:185`）；
   - `np.allclose` 用默认 `rtol=1e-5, atol=1e-8`，容差边界附近产物姿态不连续。
@@ -448,20 +455,20 @@ R = I + sinθ·K + (1 − cosθ)·K²
 
 ### P07【低中】变换语义注释错误与自赋值
 
-- **证据**：`legacy/main.py:305-307` 注释「绕 Xb 点旋转 180°」，实际 `:310` 绕原点；`:308` `target_bond_length = target_bond_length` 无操作；`:354-358` 用注释解释索引偏移，却把偏移规则散落在代码注释里。
+- **证据**：`upstream/main.py:305-307` 注释「绕 Xb 点旋转 180°」，实际 `:310` 绕原点；`:308` `target_bond_length = target_bond_length` 无操作；`:354-358` 用注释解释索引偏移，却把偏移规则散落在代码注释里。
 - **影响**：最终坐标在数学上等价（P01 之外无误），但误导维护者，掩盖了「180° 旋转轴未定义」这一设计缺口；自赋值是死代码。
 - **修复方向**：删除死代码；把「旋转轴/方位角选择策略」显式化为配置与文档。
 
 ### P08【中高】拼接后无构象松弛，也无几何/位阻/键长合理性校验
 
-- **证据**：`legacy/main.py:324-341` 只打印距离与夹角，没有任何阈值判断；`:381-383` 仅 `SanitizeMol`；`:234`/`:318`/`:437` 新键长固定 1.54 Å，不随元素/键级变化；全流程无位阻、键角、环张力、能量检查或 MMFF/UFF 优化。
+- **证据**：`upstream/main.py:324-341` 只打印距离与夹角，没有任何阈值判断；`:381-383` 仅 `SanitizeMol`；`:234`/`:318`/`:437` 新键长固定 1.54 Å，不随元素/键级变化；全流程无位阻、键角、环张力、能量检查或 MMFF/UFF 优化。
 - **实测佐证**：原仓库预先组合的产物（已删除，删除前实测）中，最紧的**非键 H–H 接触为 1.904 Å**（`d/(r_i+r_j)=0.79`，按新系统 `AssessConfig.vdw_scale_clash=0.82` 会被判为 `STERIC_CLASH` 级接触），说明「几何自洽」不等于「结构合理」。
 - **影响**：产物可能含严重原子重叠、非物理键长/键角、高张力环；后续筛选/合成评估没有依据；无法满足需求 2。
 - **修复方向**：拼接后用评估层做硬过滤 + 评分，可选对连接处附近做 MMFF 局部松弛（固定远处原子）；键长按元素共价半径/键级查表；角度/二面角指标入评估。
 
 ### P09【中】删除冗余 H 的索引逻辑死分支，且删除后无索引映射
 
-- **证据**：`legacy/main.py:369-378`
+- **证据**：`upstream/main.py:369-378`
   ```python
   if Ha_idx < Hb_merged_idx:   # 恒真：Ha_idx ∈ [0, numA)，Hb_merged_idx ≥ numA
       ed.RemoveAtom(Hb_merged_idx); ed.RemoveAtom(Ha_idx)
@@ -474,7 +481,7 @@ R = I + sinθ·K + (1 − cosθ)·K²
 
 ### P10【高】无去重、无数据库、无分子身份（需求 1 缺失）
 
-- **证据**：全文件没有 SMILES/InChI/InChIKey 计算；没有 SQLite/任何持久化索引；输出固定前缀 `out_path="A_B_merged_180"`（`legacy/main.py:435`）→ 重复运行覆盖同名文件（`:389-394`）；没有 run/产物记录、没有与已有分子的比较。
+- **证据**：全文件没有 SMILES/InChI/InChIKey 计算；没有 SQLite/任何持久化索引；输出固定前缀 `out_path="A_B_merged_180"`（`upstream/main.py:435`）→ 重复运行覆盖同名文件（`:389-394`）；没有 run/产物记录、没有与已有分子的比较。
 - **影响**：
   - 无法回答「这个组合是否已经做过」；逐层扩张会产生大量重复产物（等价位点/对称组合），没有去重会导致组合爆炸与重复存储；
   - 产物文件互相覆盖，无历史、无统计、无查询（`docs/INTERFACES.md §5` 的 CRUD/去重/lineage 全部缺失）；
@@ -483,7 +490,7 @@ R = I + sinθ·K + (1 − cosθ)·K²
 
 ### P11【高】无片段级/原子级溯源（需求 4 缺失）
 
-- **证据**：`legacy/main.py:348` `CombineMols` 后仅假设 B 偏移 `numA`（`:357-358`）；`:369-378` `RemoveAtom` 重排索引后不记录任何映射；产物文件只有原子坐标与键，没有「原子来自哪个片段/片段的第几个原子」、没有装配树、没有 junction 记录、没有父节点/层数。
+- **证据**：`upstream/main.py:348` `CombineMols` 后仅假设 B 偏移 `numA`（`:357-358`）；`:369-378` `RemoveAtom` 重排索引后不记录任何映射；产物文件只有原子坐标与键，没有「原子来自哪个片段/片段的第几个原子」、没有装配树、没有 junction 记录、没有父节点/层数。
 - **影响**：
   - 无法回溯「产物由哪些片段、以什么顺序、在哪些位点拼成」；
   - 无法对单个产物做审计、复现、按片段检索、局部修改或可视化高亮；
@@ -493,19 +500,19 @@ R = I + sinθ·K + (1 − cosθ)·K²
 
 ### P12【高】无结构合理性/可合成性/位阻/平面性评估（需求 2 缺失）
 
-- **证据**：只有 `Chem.SanitizeMol`（`legacy/main.py:383`）；无位阻、平面性、SA Score、PAINS/Brenk、小环、未定义手性、成键几何等任何检查或评分；`SanitizeMol` 失败直接抛异常，没有 reject/warn 分级。
+- **证据**：只有 `Chem.SanitizeMol`（`upstream/main.py:383`）；无位阻、平面性、SA Score、PAINS/Brenk、小环、未定义手性、成键几何等任何检查或评分；`SanitizeMol` 失败直接抛异常，没有 reject/warn 分级。
 - **影响**：产物质量不可控；无法在组合阶段剪枝坏结构；无法按分数排序/筛选；需求 2 全部缺失。
 - **修复方向**：`molassembly/assess.py`（契约 §4）：硬性失败（sanitize/不连通/价态/元素/自由基/电荷/severe clash）→ reject；指标化 steric/planarity/synth → 评分；可选 MMFF 局部松弛（`docs/02_improvement_plan.md §3`）。
 
 ### P13【高】串行、重复 I/O、无组合枚举/并行（需求 3 缺失）
 
-- **证据**：`legacy/main.py:272-273` 每次调用都 `load_mol` 重复读文件；`:406-438` 单线程处理单个分子对；无片段枚举、无任务分块、无进程池、无缓存；大量 `print` 调试输出（`:276-277, 283-284, 293-294, 302, 329-330, 341, 362, 384, 397-400`）。
+- **证据**：`upstream/main.py:272-273` 每次调用都 `load_mol` 重复读文件；`:406-438` 单线程处理单个分子对；无片段枚举、无任务分块、无进程池、无缓存；大量 `print` 调试输出（`:276-277, 283-284, 293-294, 302, 329-330, 341, 362, 384, 397-400`）。
 - **影响**：组合空间随层数指数增长，原实现即使加循环也无法在合理时间内完成；重复读文件/重复 sanitize 是明显浪费；stdout 噪音不适合作为库调用。
 - **修复方向**：`assembly.py`：core 种子、Phase L/Phase R 双侧逐层扩张、任务分块、进程池、parent 统一去重写库；worker 一次性初始化缓存（`docs/02_improvement_plan.md §4`）。
 
 ### P14【中】无 CLI、无配置，入口硬编码
 
-- **证据**：`legacy/main.py:419-437` 写死输入文件名、`pairB=(4,5)`、输出前缀、键长；没有 `argparse`/配置文件；`import` 采用裸模块名（`:25`）依赖运行目录。旧 README 的「用法」只是 `uv run python main.py`（`旧 README:37`），没有任何参数。
+- **证据**：`upstream/main.py:419-437` 写死输入文件名、`pairB=(4,5)`、输出前缀、键长；没有 `argparse`/配置文件；`import` 采用裸模块名（`:25`）依赖运行目录。旧 README 的「用法」只是 `uv run python main.py`（`旧 README:37`），没有任何参数。
 - **影响**：换输入必须改源码；无法批量/脚本化；无法复现某次运行的参数；需求 1–4 的配置面（core/layers/片段集合/评估阈值/worker 数）无从表达。
 - **修复方向**：`molassembly/cli.py` 子命令 + `AssemblyConfig` JSON（`config.py` 已实现配置对象）。
 
@@ -527,11 +534,11 @@ R = I + sinθ·K + (1 − cosθ)·K²
 - **影响**：无法覆盖 O/S 偶联、复杂官能团片段；可能出现 N–N、O–O 等非目标组合；化学空间与「可合成性」目标脱节。
 - **修复方向**：`SiteConfig.elements = ("C","N","O","S")`、`bond_type`/键长按元素对配置；评估层补齐 PAINS/Brenk/SA Score 等。
 
-### P18【中低】无测试、无打包（legacy 目录）
+### P18【中低】无测试、无打包（上游原型目录）
 
-- **证据**：`legacy/` 内无 `tests/`、无 `pyproject.toml`（仅 `uv.lock`），旧 README 的 `uv sync`（`旧 README:24`）在 `legacy/` 内无法直接运行；`getBackboneMergedPoint.py:149-150` 的 `ph.mol/c6.mol` 不存在，演示脚本必失败。
+- **证据**：`upstream/` 内无 `tests/`、无 `pyproject.toml`（仅 `uv.lock`），旧 README 的 `uv sync`（`旧 README:24`）在 `upstream/` 内无法直接运行；`getBackboneMergedPoint.py:149-150` 的 `ph.mol/c6.mol` 不存在，演示脚本必失败。
 - **影响**：算法正确性无回归保障（P01 这类 bug 长期存在即为例证）；无法被新项目引用/安装。
-- **修复方向**：新项目 `pyproject.toml` + `tests/`（已在根目录配置）；`legacy/` 仅作只读存档，不参与构建。
+- **修复方向**：新项目 `pyproject.toml` + `tests/`（已在根目录配置）；`upstream/` 仅作只读存档，不参与构建。
 
 ### P19【中】立体化学从未被显式处理
 
@@ -569,7 +576,7 @@ R = I + sinθ·K + (1 − cosθ)·K²
 
 ## 附录 A · 只读核验记录
 
-> 以下数字由对 `legacy/*.mol` 的只读 RDKit 脚本复核得到（不修改任何文件，不构成性能基准）；`A_B_merged_180.mol` 为**删除前**实测（该文件已按项目需求删除，当前 `legacy/` 只保留 `mol.mol`、`chain.mol`）。
+> 以下数字由对 `upstream/*.mol` 的只读 RDKit 脚本复核得到（不修改任何文件，不构成性能基准）；`A_B_merged_180.mol` 为**删除前**实测（该文件已按项目需求删除，当前 `upstream/` 只保留 `mol.mol`、`chain.mol`）。
 
 | 核验项 | 结果 |
 |---|---|
@@ -581,27 +588,27 @@ R = I + sinθ·K + (1 − cosθ)·K²
 | `A_B_merged_180.mol`（已删除，删除前实测） | 36 原子 / 36 键 / `C13H20O3`；新键 0–15，键长 **1.540 Å** |
 | 连接处键角 | 苯环 C：`C1-C0-C15 = 120.00°`，`C5-C0-C15 = 120.00°`；原 CH3 碳：`109.45°–109.59°` |
 | 最紧非键接触 | H–H 1.904 Å（`d/(r_i+r_j)=0.793`，拓扑距离 5）→ 按新系统阈值属 `STERIC_CLASH` 级 |
-| 缺失文件核验 | `legacy/merge_molecules.py`、`legacy/ph.mol`、`legacy/c6.mol`、`legacy/README.md`、`legacy/pyproject.toml` 均不存在 |
+| 缺失文件核验 | `upstream/merge_molecules.py`、`upstream/ph.mol`、`upstream/c6.mol`、`upstream/README.md`、`upstream/pyproject.toml` 均不存在 |
 
 ## 附录 B · 关键行号速查
 
 | 主题 | 位置 |
 |---|---|
-| 模块 docstring 声称 `.xyz` | `legacy/main.py:7`、`:257` |
-| `load_mol`（主程序版） | `legacy/main.py:32-66` |
-| `get_H_nonH`（1-based 错误声明） | `legacy/main.py:70-127`；`:71-86` |
-| `normalize_vector` 零向量静默 | `legacy/main.py:131-136` |
-| Rodrigues 一般分支 | `legacy/main.py:170-186` |
-| **`-I` 镜像分支（P01）** | `legacy/main.py:167-168` |
-| 刚性变换 | `legacy/main.py:188-224`；调用 `:310-322` |
-| 合并/成键/删 H | `legacy/main.py:348-384` |
-| 索引偏移假设 | `legacy/main.py:354-358` |
-| 删 H 恒真分支（P09） | `legacy/main.py:369-378` |
-| 固定 1.54 Å 键长 | `legacy/main.py:234`、`:318`、`:437` |
-| 入口硬编码 | `legacy/main.py:419-437` |
-| 位点规则 C/N | `legacy/getBackboneMergedPoint.py:74-80` |
-| 对称性分组 | `legacy/getBackboneMergedPoint.py:85-140` |
-| 位点 demo 引用不存在文件 | `legacy/getBackboneMergedPoint.py:149-150` |
+| 模块 docstring 声称 `.xyz` | `upstream/main.py:7`、`:257` |
+| `load_mol`（主程序版） | `upstream/main.py:32-66` |
+| `get_H_nonH`（1-based 错误声明） | `upstream/main.py:70-127`；`:71-86` |
+| `normalize_vector` 零向量静默 | `upstream/main.py:131-136` |
+| Rodrigues 一般分支 | `upstream/main.py:170-186` |
+| **`-I` 镜像分支（P01）** | `upstream/main.py:167-168` |
+| 刚性变换 | `upstream/main.py:188-224`；调用 `:310-322` |
+| 合并/成键/删 H | `upstream/main.py:348-384` |
+| 索引偏移假设 | `upstream/main.py:354-358` |
+| 删 H 恒真分支（P09） | `upstream/main.py:369-378` |
+| 固定 1.54 Å 键长 | `upstream/main.py:234`、`:318`、`:437` |
+| 入口硬编码 | `upstream/main.py:419-437` |
+| 位点规则 C/N | `upstream/getBackboneMergedPoint.py:74-80` |
+| 对称性分组 | `upstream/getBackboneMergedPoint.py:85-140` |
+| 位点 demo 引用不存在文件 | `upstream/getBackboneMergedPoint.py:149-150` |
 | 旧 README 引用 `merge_molecules.py` | 根 `旧 README:75-93`、`:126` |
 | 旧 README 索引/输出/版本矛盾 | 根 `旧 README:17`、`:41`、`:43`；`main.py:229-230`、`main.py:7/257` |
 
