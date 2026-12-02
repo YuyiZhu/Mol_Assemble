@@ -286,3 +286,52 @@ def test_identity_after_ensure_3d_matches_2d(mol_from_smiles):
     from molassembly import identity
 
     assert identity.inchi_key(mol3d) == identity.inchi_key(mol)
+
+
+def test_splice_bond_order_follows_site_h_count(mol_from_smiles):
+    """1H+1H→单键；2H+2H→双键；1H+2H 不成键；甲基/非碳位点不成键。"""
+    carbon_no_methyl = SiteConfig(elements=("C",), include_methyl=False)
+    propane = mol_from_smiles("CCC")
+    p_sites = chem.find_coupling_sites(propane, carbon_no_methyl)
+    assert p_sites and all(s.h_count == 2 for s in p_sites)
+    res = chem.splice_molecules(
+        propane, SiteRef(p_sites[0].atom_idx, p_sites[0].h_idx),
+        propane, SiteRef(p_sites[0].atom_idx, p_sites[0].h_idx),
+    )
+    assert res.ok, res.error
+    assert res.junction is not None
+    assert res.junction.bond_type == 2
+    assert res.junction.bond_length == pytest.approx(1.34, abs=0.05)
+    assert res.formula == "C6H12"  # 两个丙烷 2H 位点 → 双键，各失 2H
+
+    # 1H+2H 混合 → 不成键
+    benzene = mol_from_smiles("c1ccccc1")
+    b_sites = chem.find_coupling_sites(benzene)
+    mixed = chem.splice_molecules(
+        benzene, SiteRef(b_sites[0].atom_idx, b_sites[0].h_idx),
+        propane, SiteRef(p_sites[0].atom_idx, p_sites[0].h_idx),
+    )
+    assert not mixed.ok
+    assert "不匹配" in mixed.error
+
+    # 甲基（3H）不作为位点
+    ethane = mol_from_smiles("CC")
+    e_sites = chem.find_coupling_sites(ethane)  # 默认规则包含甲基
+    assert e_sites and all(s.h_count == 3 for s in e_sites)
+    methyl = chem.splice_molecules(
+        ethane, SiteRef(e_sites[0].atom_idx, e_sites[0].h_idx),
+        ethane, SiteRef(e_sites[0].atom_idx, e_sites[0].h_idx),
+    )
+    assert not methyl.ok
+    assert "甲基" in methyl.error
+
+    # 非碳位点（酚 O–H）不成键
+    phenol = mol_from_smiles("Oc1ccccc1")
+    o_sites = [s for s in chem.find_coupling_sites(phenol) if s.element == "O"]
+    assert o_sites
+    non_carbon = chem.splice_molecules(
+        phenol, SiteRef(o_sites[0].atom_idx, o_sites[0].h_idx),
+        benzene, SiteRef(b_sites[0].atom_idx, b_sites[0].h_idx),
+    )
+    assert not non_carbon.ok
+    assert "碳原子" in non_carbon.error

@@ -267,5 +267,6 @@ SQLite 要求：
 6. **CLI**：`fragments ingest|ingest-log`、`core suggest|extract`、`assembly run --core-units auto [--auto-core-strategy ...]`；
    `fragments list/show` 展示 `props["prep"]` 3D 元数据。
 7. **示例数据**：`examples/fragments.csv`、`examples/fragments_batch2.csv`（演示跨批次去重）。
-8. **测试**：新增 `tests/test_prep.py`、`tests/test_pipeline.py`、`tests/test_core.py`，并扩展 db/cli/assembly 测试；总计 187 passed。
+8. **测试**：新增 `tests/test_prep.py`、`tests/test_pipeline.py`、`tests/test_core.py`，并扩展 db/cli/assembly 测试；总计 190 passed。
 9. **回放协议**：`provenance.verify_provenance` 回放时先模拟 arm 分子 molblock 跨进程序列化边界（core/arm 每步 `mol_to_molblock -> load_molblock`），否则新手性中心的显式立体标签与组装时不一致，会误报 InChIKey mismatch。
+10. **偶联化学规则（v0.2.3）**：仅 C 位点、排除甲基；键级由两位点显式 H 数决定（1H+1H 单键、2H+2H 双键、混合不成键），实现为 `chem.resolve_bond_order` 并在 `splice_molecules` 强制执行；`SiteSpec.h_count` 记录位点 H 数；`SpliceConfig.bond_type=0` 为 auto；CSV ingest/build 默认 `SiteConfig(elements=("C",), include_methyl=False)`。

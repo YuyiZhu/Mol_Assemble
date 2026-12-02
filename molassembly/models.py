@@ -66,6 +66,7 @@ class SiteSpec:
     heavy_degree: int = 0
     aromatic: bool = False
     symmetry_rank: int = 0
+    h_count: int = 0                      # 位点原子上的显式 H 数（1/2 决定单/双键规则）
 
 
 @dataclass

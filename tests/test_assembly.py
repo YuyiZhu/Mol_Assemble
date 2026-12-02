@@ -397,3 +397,30 @@ def test_allow_terminal_monotopic_false_requires_sites(tmp_path):
         assert r3.stats["final_products"] >= 1
     finally:
         db3.close()
+
+
+def test_double_bond_rule_assembly(tmp_path):
+    """2H+2H 碳位点自动形成双键（无需手动指定 bond_type）。"""
+    from molassembly.config import SiteConfig
+
+    lib = FragmentLibrary(site_config=SiteConfig(elements=("C",), include_methyl=False))
+    butane = lib.add_from_smiles("butane", "CCCC")
+    assert len(butane.sites) == 2 and all(site.h_count == 2 for site in butane.sites)
+    db = Database(tmp_path / "double.db")
+    try:
+        db.upsert_fragment(butane)
+        cfg = AssemblyConfig(
+            core=CoreSpec(core_id="c4", units=[butane.fragment_id]),
+            layers=1,
+            fragment_ids=[butane.fragment_id],
+            n_workers=1,
+            chunk_size=16,
+        )
+        result = run_assembly(db, lib, cfg)
+        assert result.ok, result.error
+        products = db.list_products(kind="product", limit=None)
+        assert products
+        assert all(product.bond_type == 2 for product in products)
+        assert any(product.formula == "C12H22" for product in products)
+    finally:
+        db.close()

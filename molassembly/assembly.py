@@ -198,7 +198,11 @@ def _worker_splice_chunk(task: dict) -> list[dict]:
             "site_parent_h": ps.h_idx,
             "site_fragment_atom": int(job["attach_atom"]),
             "site_fragment_h": int(job["attach_h"]),
-            "bond_type": int(_WORKER["splice_config"].bond_type),
+            "bond_type": (
+                int(splice.junction.bond_type)
+                if (splice.ok and splice.junction is not None)
+                else 0
+            ),
         }
         if not splice.ok or splice.mol is None:
             base["error"] = splice.error
@@ -727,7 +731,7 @@ def run_assembly(
                     context={
                         "layer": 0,
                         "n_fragments": len(seed.seed_fragment_ids),
-                        "bond_type": int(config.splice.bond_type),
+                        "bond_type": int(config.splice.bond_type) or 1,
                     },
                 )
                 stats["assessed"] += 1
@@ -796,7 +800,7 @@ def run_assembly(
             "depth_r": 0,
             "layer": 0,
             "side": "",
-            "bond_type": int(config.splice.bond_type),
+            "bond_type": int(config.splice.bond_type) or 1,
             "junction_atoms": [],
         }
 
@@ -910,7 +914,7 @@ def run_assembly(
                     "depth_r": 0,
                     "layer": 0,
                     "side": "",
-                    "bond_type": int(config.splice.bond_type),
+                    "bond_type": int(config.splice.bond_type) or 1,
                     "junction_atoms": [],
                 }
             ]

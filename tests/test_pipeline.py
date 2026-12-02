@@ -168,3 +168,20 @@ def test_ingest_requires_smiles_column(tmp_path, db):
     path.write_text("name,not_smiles\n苯,c1ccccc1\n", encoding="utf-8")
     with pytest.raises(ValueError):
         ingest_csv(db, path, _config())
+
+
+def test_ingest_defaults_carbon_only_and_no_methyl(tmp_path, db):
+    """CSV 流水线默认站点规则：仅 C，排除甲基；记录 1H/2H。"""
+    csv_path = _write_csv(tmp_path / "rules.csv", [("乙醇", "CCO"), ("乙胺", "CCN"), ("苯", "c1ccccc1")])
+    report = ingest_csv(db, csv_path, _config())
+    assert report.added == 3
+    by_name = {frag.name: frag for frag in db.list_fragments(limit=None)}
+    ethanol = by_name["乙醇"]
+    assert all(site.element == "C" for site in ethanol.sites)
+    assert len(ethanol.sites) == 1  # CH3 排除、O–H 排除，只剩 CH2(2H)
+    assert ethanol.sites[0].h_count == 2
+    ethylamine = by_name["乙胺"]
+    assert all(site.element == "C" for site in ethylamine.sites)
+    assert all(site.h_count in (1, 2) for site in ethylamine.sites)
+    benzene = by_name["苯"]
+    assert len(benzene.sites) == 6 and all(site.h_count == 1 for site in benzene.sites)

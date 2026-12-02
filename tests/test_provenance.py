@@ -296,15 +296,17 @@ def test_verify_replay_handles_new_stereocenters_across_serialization(tmp_path):
     db = Database(tmp_path / "stereo.db")
     try:
         lib = FragmentLibrary()
-        core = lib.add_from_smiles("chiral-core", "C1CC[C@H](C)C1")
-        arm1 = lib.add_from_smiles("ethyl", "CC")
-        arm2 = lib.add_from_smiles("ethanol", "CCO")
-        for frag in (core, arm1, arm2):
+        core = lib.add_from_smiles("chiral-core", "C1[C@H]2CC[C@@H]1C2")
+        arm = lib.add_from_smiles("benzene", "c1ccccc1")
+        for frag in (core, arm):
             db.upsert_fragment(frag)
+        # 选两个 1H 位点作核心开放位点，与 1H 苯端基形成单键（新产生手性中心）
+        one_h = [i for i, site in enumerate(core.sites) if site.h_count == 1]
+        assert len(one_h) >= 2
         cfg = AssemblyConfig(
-            core=CoreSpec(core_id="chiral", units=[core.fragment_id]),
-            layers=2,
-            fragment_ids=[arm1.fragment_id, arm2.fragment_id],
+            core=CoreSpec(core_id="chiral", units=[core.fragment_id], open_sites=one_h[:2]),
+            layers=1,
+            fragment_ids=[arm.fragment_id],
             n_workers=1,
             chunk_size=16,
             max_products=20,

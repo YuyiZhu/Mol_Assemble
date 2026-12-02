@@ -542,7 +542,7 @@ with Database("demo_output/molassembly.db") as db:
 | `splice` | `target_bond_length=1.54`、`bond_type=1`、`sanitize=True`、`torsion_samples=24` | 单步拼接几何；`torsion_samples` 为绕新键轴二面角采样数（0/1 关闭）；删两个位点 H 与 proper rotation 为内部固定行为 |
 | `prep`（`PrepConfig`） | `method="auto"`（auto/ff/xtb/none）、`ff="MMFF"`、`seed=0xF00D`、`xtb_bin="xtb"`、`xtb_gfn="2"`、`xtb_extra_args=()`、`xtb_timeout_sec=900`、`require_xtb=False`、`n_workers=0` | 片段 3D 获取/两阶段优化：ETKDG→力场→xTB（可选 GFN2）；auto 在 xTB 不可用时回退力场 |
 | `ingest`（`IngestConfig`） | `smiles_col="smiles"`、`name_col="name"`、`id_col=""`、`limit=None`、`dry_run=False`、`overwrite=False`、`report_json=""`、`prep=PrepConfig()` | CSV 片段增量导入流水线（状态机/去重/3D 获取）；由 `fragments ingest` 使用 |
-| `site`（`SiteConfig`） | `elements=("C","N","O","S")`、`min_heavy_degree=1`、`include_aromatic=True`、`include_methyl=True`、`max_sites_per_fragment=64`、`bond_order_for_site=1` | **仅构建 `FragmentLibrary`/片段入库时使用；不在 assembly JSON 中**（旧 JSON `site` 段静默忽略）；片段 3D 生成 seed 属 `FragmentLibrary(seed=...)` |
+| `site`（`SiteConfig`） | 通用默认 `elements=("C","N","O","S")`、`include_methyl=True`；**CSV 流水线/`fragments build` 的默认 UI 为仅 C + 排除甲基**，新键键级由两位点 H 数自动决定（见下方"化学规则"） | **仅构建 `FragmentLibrary`/片段入库时使用；不在 assembly JSON 中**（旧 JSON `site` 段静默忽略）；片段 3D 生成 seed 属 `FragmentLibrary(seed=...)` |
 | `assess` | 位阻 `vdw_scale_clash=0.82`/`vdw_scale_severe=0.70`/`max_severe_clashes=0`；平面性 `aromatic_ring_rmsd_max=0.12`/`junction_dihedral_max=75`；可合成性 `max_sascore=6.5`/`reject_sascore=8.5`；评分 `weights`/`pass_score=0.62`；松弛 `relax=False`/`relax_max_iters=300`/`relax_radius=6.0` | 结构评估阈值与评分 |
 
 > `site`/`seed`/`allow_multisite_atom`/`remove_h`/`rigid_align` 已不是 assembly JSON 字段（旧 JSON 中的这些键会被静默忽略）；`store_intermediates` 在 `layers>0` 时必须为 `true`；`growth_site_strategy="farthest"` = 拓扑距离最远 + 对称序/原子索引确定性 tie-break（与构象细节无关）。
@@ -589,7 +589,7 @@ python3 -m pytest tests/test_core.py -q
 python3 -m pytest tests/test_cli.py -q
 ```
 
-当前测试套件共 **187 个测试全部通过**（`python3 -m pytest tests/ -q`；collect 分项：chem 24 / assess 44 / db 29 / assembly 15 / provenance 13 / fragments 11 / cli 13 / config 6 / identity 9 / original_repo 2 / prep 8 / pipeline 8 / core 5）。约定：测试离线、快速（单文件 < 30 s）、使用 `tmp_path`、不写项目目录外文件。
+当前测试套件共 **190 个测试全部通过**（`python3 -m pytest tests/ -q`；collect 分项：chem 25 / assess 44 / db 29 / assembly 16 / provenance 13 / fragments 11 / cli 13 / config 6 / identity 9 / original_repo 2 / prep 8 / pipeline 9 / core 5）。约定：测试离线、快速（单文件 < 30 s）、使用 `tmp_path`、不写项目目录外文件。
 
 **性能基准**（方法学与指标定义见 [docs/04_benchmark.md](docs/04_benchmark.md)；原始数据待 `docs/04_benchmark_data.md`）：
 
@@ -609,7 +609,9 @@ python3 scripts/benchmark.py --out docs/04_benchmark_data.md
 
 **已实现并经过集成验证（以代码为准）**：数据模型/配置（`models.py`/`config.py`）、单步拼接与位点识别（`chem.py`）、片段库（`fragments.py`）、**CSV 片段提供流水线（`pipeline.py` 状态机 + `prep.py` 两阶段 3D + `core.py` 核心自动提取）**、多套唯一标识/多语义去重键（`identity.py`）、结构评估（`assess.py`）、SQLite 数据层（`db.py`，schema v2 + `existing_smiles` 兜底去重 + `fragment_ingest_rows`）、逐层并行组合（`assembly.py`，支持 `--core-units auto`）、溯源/回放/导出（`provenance.py`）、命令行（`cli.py` + `__main__.py`，新增 `identify`/`fragments ingest/ingest-log/export/validate`/`core suggest/extract`）、示例片段与配置生成（`examples.py` + `scripts/make_examples.py`）。
 
-本轮要点：**身份计算剔除 3D 构象/atom map**（InChI 不再因构象差异产生不同 key）；InChI 失败时最终产物跨 run 去重使用 canonical SMILES 兜底；**原仓库清理**：预组合产物与原型源码均已删除、不再随项目分发，仅保留两个输入片段于 `examples/original_repo/`（见「已知限制」）；**CSV 片段提供流水线**：增量导入状态机 + 片段级 InChIKey 去重 + ETKDG/力场/xTB 两阶段 3D（xTB 可选、auto 回退）+ `core suggest/extract` 自动核心 + `assembly run --core-units auto`；**回放校验**模拟 arm molblock 跨进程序列化边界（修复新手性中心回放误报 InChIKey mismatch）；**中间态评估**新增 `assembly run --assess-intermediates`（core + arm 一起评估）；`python3 -m molassembly.cli demo --workdir /tmp/demo_test --layers 2 --workers 4 --force` 已由项目维护者端到端验证通过（片段→组合→评估→去重→查询→追溯回放→导出，4568 拼接/2078 产物/570 arm）；`python3 -m pip wheel --no-deps .` 可构建 `molassembly-0.2.0` wheel，安装后 `molassembly --help` 可用；`python3 -m pytest tests/ -q` 当前 **187 passed**。
+本轮要点：**身份计算剔除 3D 构象/atom map**（InChI 不再因构象差异产生不同 key）；InChI 失败时最终产物跨 run 去重使用 canonical SMILES 兜底；**原仓库清理**：预组合产物与原型源码均已删除、不再随项目分发，仅保留两个输入片段于 `examples/original_repo/`（见「已知限制」）；**CSV 片段提供流水线**：增量导入状态机 + 片段级 InChIKey 去重 + ETKDG/力场/xTB 两阶段 3D（xTB 可选、auto 回退）+ `core suggest/extract` 自动核心 + `assembly run --core-units auto`；**回放校验**模拟 arm molblock 跨进程序列化边界（修复新手性中心回放误报 InChIKey mismatch）；**中间态评估**新增 `assembly run --assess-intermediates`（core + arm 一起评估）；`python3 -m molassembly.cli demo --workdir /tmp/demo_test --layers 2 --workers 4 --force` 已由项目维护者端到端验证通过（片段→组合→评估→去重→查询→追溯回放→导出，4568 拼接/2078 产物/570 arm）；`python3 -m pip wheel --no-deps .` 可构建 `molassembly-0.2.0` wheel，安装后 `molassembly --help` 可用；`python3 -m pytest tests/ -q` 当前 **190 passed**。
+
+**当前偶联化学规则（v0.2.3）**：结合位点仅允许**碳原子**、**甲基（CH3）不作为位点**；新键键级由两位点 H 数决定：**1H+1H → 单键，2H+2H → 双键，1H+2H（或其它不匹配）不成键**，非碳位点/甲基位点直接拒绝。`fragments ingest`/`fragments build` 默认 `--site-elements C` 且排除甲基；`assembly` 自动按 H 数决定键级（`--core-open-sites` 可指定核心左右臂开放位点）。
 
 **已知限制**：
 

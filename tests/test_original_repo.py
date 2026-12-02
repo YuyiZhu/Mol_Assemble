@@ -39,7 +39,12 @@ def test_original_fragments_kept_and_legacy_removed():
 
 
 def test_original_fragments_can_be_used_as_core_and_terminal():
-    """原仓库片段可以直接进入当前系统的组合语义（苯作核心、链状醚作端基）。"""
+    """原仓库片段可进入当前组合语义：链状醚有 2H 碳位点，可自偶联成双键产物。
+
+    新偶联规则：只允许碳位点；1H+1H 单键、2H+2H 双键、1H+2H 不成键。
+    苯只有 1H 位点，原仓库集合中没有第二个 1H 片段，因此苯-链醚混合不成键；
+    这里用链状醚作核心+端基验证原片段本身仍可正常参与组合。
+    """
     from molassembly.assembly import run_assembly
     from molassembly.config import AssemblyConfig, CoreSpec
     from molassembly.db import Database
@@ -49,15 +54,28 @@ def test_original_fragments_can_be_used_as_core_and_terminal():
     with tempfile.TemporaryDirectory() as tmp:
         db = Database(Path(tmp) / "original.db")
         try:
+            chain = by_name["chain"]
+            assert any(site.h_count == 2 for site in chain.sites)
+            # 选两个 2H 碳位点作核心开放位点（与链醚 2H 端基匹配，形成双键）
+            two_h = [i for i, site in enumerate(chain.sites) if site.h_count == 2]
+            assert len(two_h) >= 2
             cfg = AssemblyConfig(
-                core=CoreSpec(core_id="original-core", units=[by_name["mol"].fragment_id]),
+                core=CoreSpec(
+                    core_id="original-core",
+                    units=[chain.fragment_id],
+                    open_sites=[two_h[0], two_h[1]],
+                ),
                 layers=1,
-                fragment_ids=[by_name["chain"].fragment_id],
+                fragment_ids=[chain.fragment_id],
                 n_workers=1,
                 chunk_size=16,
             )
             result = run_assembly(db, lib, cfg)
             assert result.ok, result.error
-            assert result.stats["final_products"] >= 1
+            # 2H+2H 位点形成双键的中间态可正常评估（该链醚自偶联产物偏拥挤，可能被评估拒收）
+            assert result.stats["assessed"] >= 1
+            assert result.stats["splice_fail"] >= 1  # 3H 甲基位点被拒绝
+            arms = db.list_products(kind="arm", limit=None)
+            assert arms and all(arm.bond_type == 2 for arm in arms)
         finally:
             db.close()

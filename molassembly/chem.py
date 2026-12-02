@@ -251,6 +251,7 @@ def _make_site_spec(mol: Chem.Mol, ref: SiteRef, ranks: Sequence[int], heavy_deg
         heavy_degree=int(heavy_degree),
         aromatic=bool(atom.GetIsAromatic()),
         symmetry_rank=int(ranks[int(ref.atom_idx)]) if int(ref.atom_idx) < len(ranks) else -1,
+        h_count=sum(1 for nb in atom.GetNeighbors() if nb.GetAtomicNum() == 1),
     )
 
 
@@ -618,6 +619,55 @@ def _junction_angles(mol: Chem.Mol, parent_atom: int, fragment_atom: int) -> tup
     return parent_angle, fragment_angle
 
 
+def _site_hydrogen_indices(mol: Chem.Mol, atom_idx: int) -> list[int]:
+    """位点原子上的显式 H 邻居索引。"""
+    atom = mol.GetAtomWithIdx(int(atom_idx))
+    return [int(nb.GetIdx()) for nb in atom.GetNeighbors() if nb.GetAtomicNum() == 1]
+
+
+def resolve_bond_order(
+    parent_mol: Chem.Mol,
+    parent_site: SiteRef,
+    fragment_mol: Chem.Mol,
+    fragment_site: SiteRef,
+    config: "SpliceConfig | None" = None,
+) -> int:
+    """按用户规则确定新键键级：1H+1H→单键；2H+2H→双键；其它（含 1H+2H）不成键。
+
+    此外只允许**碳原子**作为结合位点，并拒绝甲基（CH3，heavy_degree=1 + 3H）。
+    ``SpliceConfig.bond_type``（默认 0=auto）仅作为兼容校验：非 0 且与规则不符时报错。
+    """
+    cfg = config or SpliceConfig()
+    parent_atom = parent_mol.GetAtomWithIdx(int(parent_site.atom_idx))
+    fragment_atom = fragment_mol.GetAtomWithIdx(int(fragment_site.atom_idx))
+    if parent_atom.GetAtomicNum() != 6 or fragment_atom.GetAtomicNum() != 6:
+        raise ValueError("只允许碳原子作为结合位点（C–H）")
+    parent_h = _site_hydrogen_indices(parent_mol, int(parent_site.atom_idx))
+    fragment_h = _site_hydrogen_indices(fragment_mol, int(fragment_site.atom_idx))
+    for label, atom, hs in (
+        ("parent", parent_atom, parent_h),
+        ("fragment", fragment_atom, fragment_h),
+    ):
+        heavy_degree = sum(1 for nb in atom.GetNeighbors() if nb.GetAtomicNum() > 1)
+        if heavy_degree == 1 and len(hs) == 3:
+            raise ValueError(f"{label} 位点是甲基（CH3），不作为结合位点")
+        if len(hs) not in (1, 2):
+            raise ValueError(f"{label} 位点 H 数={len(hs)}，只支持 1H/2H 碳位点")
+    if len(parent_h) == 1 and len(fragment_h) == 1:
+        order = 1
+    elif len(parent_h) == 2 and len(fragment_h) == 2:
+        order = 2
+    else:
+        raise ValueError(
+            f"位点 H 数不匹配：parent {len(parent_h)}H + fragment {len(fragment_h)}H；"
+            "规则为 1H+1H→单键、2H+2H→双键，混合不成键"
+        )
+    declared = int(getattr(cfg, "bond_type", 0) or 0)
+    if declared not in (0, order):
+        raise ValueError(f"SpliceConfig.bond_type={declared} 与位点 H 数规则（应={order}）冲突")
+    return order
+
+
 def splice_molecules(
     parent_mol: Chem.Mol,
     parent_site: SiteRef,
@@ -641,6 +691,7 @@ def splice_molecules(
             raise ValueError("parent/fragment 缺少 3D 构象")
         _validate_site_ref(parent_mol, parent_site, label="parent site")
         _validate_site_ref(fragment_mol, fragment_site, label="fragment site")
+        bond_order = resolve_bond_order(parent_mol, parent_site, fragment_mol, fragment_site, cfg)
 
         parent = parent_mol
         fragment = Chem.Mol(fragment_mol)
@@ -658,7 +709,10 @@ def splice_molecules(
 
         # 1) 把 fragment 的 X–H 方向转到与 parent 的 X–H 反向平行并平移到成键位置
         R = rotation_matrix(unit_b, -unit_a)
-        target_xb = xa + unit_a * float(cfg.target_bond_length)
+        target_length = float(cfg.target_bond_length)
+        if bond_order == 2 and abs(target_length - 1.54) < 1e-9:
+            target_length = 1.34  # 双键默认键长；显式覆盖 target_bond_length 时尊重配置
+        target_xb = xa + unit_a * target_length
         T = target_xb - R @ xb
         transform_coords(fragment, R, T)
 
@@ -678,8 +732,20 @@ def splice_molecules(
         ha_merged = int(parent_site.h_idx)
         hb_merged = num_a + int(fragment_site.h_idx)
         rw = Chem.RWMol(merged)
-        rw.AddBond(int(parent_site.atom_idx), int(xb_merged), _bond_type(cfg.bond_type))
+        rw.AddBond(int(parent_site.atom_idx), int(xb_merged), _bond_type(bond_order))
         deleted = [ha_merged, hb_merged]
+        if bond_order == 2:
+            # 双键：每个位点原子需再删一个 H（2H 位点 → 无 H + C=C）
+            for atom_idx, primary_h in (
+                (int(parent_site.atom_idx), ha_merged),
+                (int(xb_merged), hb_merged),
+            ):
+                hs = _site_hydrogen_indices(merged, atom_idx)
+                extra = [h for h in hs if h != primary_h]
+                if not extra:
+                    raise ValueError("双键拼接需要每个位点原子至少 2 个 H")
+                deleted.append(min(extra))
+        deleted = sorted(set(int(x) for x in deleted))
         for idx in sorted(deleted, reverse=True):
             rw.RemoveAtom(int(idx))
         mol = rw.GetMol()
@@ -700,7 +766,7 @@ def splice_molecules(
             parent_site_h=int(parent_site.h_idx),
             fragment_site_atom=int(fragment_site.atom_idx),
             fragment_site_h=int(fragment_site.h_idx),
-            bond_type=int(cfg.bond_type),
+            bond_type=int(bond_order),
         )
         conf = mol.GetConformer()
         pa = junction.parent_atom

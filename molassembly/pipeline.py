@@ -36,7 +36,7 @@ from typing import Any, Callable, Iterable
 from rdkit import Chem
 
 from . import identity, prep
-from .config import IngestConfig
+from .config import IngestConfig, SiteConfig
 from .db import Database
 from .fragments import FragmentLibrary
 from .models import FragmentSpec, utcnow_str
@@ -279,7 +279,12 @@ class FragmentIngestor:
     ) -> None:
         self.db = db
         self.config = config or IngestConfig()
-        self.library = library or FragmentLibrary()
+        self.library = library or FragmentLibrary(
+            site_config=SiteConfig(
+                elements=tuple(self.config.site_elements),
+                include_methyl=bool(self.config.include_methyl),
+            )
+        )
 
     # -- 对外入口 ------------------------------------------------------ #
     def run(
@@ -313,6 +318,8 @@ class FragmentIngestor:
                     "id_col": self.config.id_col,
                     "dry_run": self.config.dry_run,
                     "overwrite": self.config.overwrite,
+                    "site_elements": list(self.config.site_elements),
+                    "include_methyl": bool(self.config.include_methyl),
                     "prep": {
                         "method": self.config.prep.method,
                         "ff": self.config.prep.ff,

@@ -357,6 +357,7 @@ def test_fragment_sites_json_contract(db: Database, db_path: Path) -> None:
             "heavy_degree": 2,
             "aromatic": True,
             "symmetry_rank": 5,
+            "h_count": 0,
         },
         {
             "atom_idx": 4,
@@ -365,6 +366,7 @@ def test_fragment_sites_json_contract(db: Database, db_path: Path) -> None:
             "heavy_degree": 1,
             "aromatic": False,
             "symmetry_rank": 0,
+            "h_count": 0,
         },
     ]
     got = db.get_fragment("f-json")

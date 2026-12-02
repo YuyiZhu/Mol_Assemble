@@ -68,7 +68,17 @@ python3 -m molassembly.cli fragments ingest-log --db out/m.db --run-id ingest-20
 
 ## 3. CSV 格式（增量、可分批）
 
-### 3.1 最小输入
+### 3.1 结合位点与键级规则（v0.2.3）
+
+导入与组合默认应用当前化学规则：
+
+- **只保留碳位点**、**排除甲基（CH3）**（`fragments ingest` 默认 `--site-elements C`、不加 `--include-methyl-sites`）；
+- 新键键级由两个位点的显式 H 数自动决定：**1H+1H → 单键；2H+2H → 双键；1H+2H（或其它）→ 不成键**；
+- 非碳位点、甲基位点、混合 H 数组合在 `splice_molecules` 中直接拒绝（计入 `splice_fail`）；
+- `SiteSpec.h_count` 记录位点 H 数；`--core-open-sites` 可指定核心的左右臂开放位点；
+- 若要用异原子/甲基位点，显式加 `--site-elements C,N,O,S --include-methyl-sites`（甲基仍会因 3H 被键级规则拒绝）。
+
+### 3.2 最小输入
 
 ```csv
 smiles
@@ -85,7 +95,7 @@ c1ccncc1
 示例文件：[examples/fragments.csv](examples/fragments.csv)（8 个片段）与
 [examples/fragments_batch2.csv](examples/fragments_batch2.csv)（1 个重复 + 2 个新片段，用于演示跨批次去重）。
 
-### 3.2 分批导入与去重语义
+### 3.3 分批导入与去重语义
 
 ```bash
 # 第一批

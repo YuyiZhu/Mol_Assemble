@@ -380,6 +380,7 @@ def _sites_to_json(sites: Iterable[SiteSpec]) -> str:
             "heavy_degree": int(site.heavy_degree),
             "aromatic": bool(site.aromatic),
             "symmetry_rank": int(site.symmetry_rank),
+            "h_count": int(site.h_count),
         }
         for site in sites
     ]
@@ -404,6 +405,7 @@ def _sites_from_json(text: str | None) -> list[SiteSpec]:
                     heavy_degree=int(item.get("heavy_degree", 0)),
                     aromatic=bool(item.get("aromatic", False)),
                     symmetry_rank=int(item.get("symmetry_rank", 0)),
+                    h_count=int(item.get("h_count", 0)),
                 )
             )
         elif isinstance(item, (list, tuple)) and len(item) >= 2:

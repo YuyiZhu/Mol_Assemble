@@ -343,7 +343,7 @@ def render_tree(records: list[dict[str, Any]], max_children: int = 200) -> str:
 # --------------------------------------------------------------------------- #
 FOLDER_PURPOSE: list[tuple[str, str, str]] = [
     ("molassembly/", "核心 Python 包", "数据模型、拼接几何、片段库、结构评估、SQLite 数据层、并行组合引擎、溯源与 CLI；唯一需要参与构建/安装的代码目录"),
-    ("tests/", "pytest 测试", "187 个测试：单元/集成测试 + CSV 流水线 + 核心自动提取 + 中间态评估 + CLI 端到端 + 回放序列化回归；离线、使用 tmp_path"),
+    ("tests/", "pytest 测试", "190 个测试：单元/集成测试 + CSV 流水线 + 核心自动提取 + 碳位点/H 数键级规则 + 中间态评估 + CLI 端到端；离线、使用 tmp_path"),
     ("scripts/", "可执行脚本（不随包安装）", "示例片段生成（make_examples）、性能基准（benchmark）、本报告生成（build_report）"),
     ("examples/", "示例数据", "10 个示例片段的 JSON/3D .mol、单/双片段核心组装配置；demo 与文档命令直接使用"),
     ("examples/fragments/", "示例片段 3D 结构", "10 个 V2000 molblock 文件，文件名 = fragment_id.mol"),
@@ -965,7 +965,15 @@ def chapter_algorithms(story: list[Any]) -> None:
         "  3D: ETKDG -> FF(MMFF94/UFF) -> optional xTB(GFN2) ; xTB 缺失自动回退(require_xtb 则失败)\n"
         "  入库: fragments.molblock(3D) + props['prep'](method/ff/energy/xtb_version/generated_at)"
     ))
-    story.append(H2("7.5 片段级可追溯"))
+    story.append(H2("7.5 碳位点 / H 数键级规则"))
+    story.append(code_block(
+        "位点: 仅 C-H; 甲基(CH3)排除; N/O/S-H 不成键\n"
+        "键级: 两位点都 1H -> 单键; 都 2H -> 双键; 1H+2H 或其它 -> 拒绝(计入 splice_fail)\n"
+        "实现: chem.resolve_bond_order() -> splice_molecules(); SiteSpec.h_count 记录 H 数\n"
+        "CSV pipeline / fragments build 默认: --site-elements C, 排除甲基\n"
+        "SpliceConfig.bond_type 默认 0=auto; 双键默认键长 1.34 A"
+    ))
+    story.append(H2("7.6 片段级可追溯"))
     story.append(P(
         "每个产物原子记录 AtomSource(fragment_id, frag_atom_idx)，DB 中用 RLE JSON 压缩；"
         "每个节点记录 parent_id、fragment_id、连接位点、layer/depth 与装配树。"

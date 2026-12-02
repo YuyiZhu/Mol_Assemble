@@ -188,7 +188,41 @@ python3 -m molassembly.cli fragments validate --db out/molassembly.db --json --s
 
 > 位点 `atom_idx/h_idx` 都是**片段分子内 0-based 索引**。片段入库后其 `molblock` 应视为**不可变**（见 [02 §2.2](./02_improvement_plan.md#22-表结构与-dbpy-实际-ddl-对齐)）。
 
-### 3.6 CSV 片段批量导入、增量去重与 3D 优化
+### 3.6 结合位点与键级规则（碳位点 / 1H-2H）
+
+当前项目偶联化学规则：
+
+1. **仅碳原子**可作 X–H 结合位点；N–H/O–H/S–H 等不计入；
+2. **甲基（CH3）不作为位点**（`fragments ingest`/`fragments build` 默认排除）；
+3. 新键键级由两个位点的**显式 H 数**自动决定：
+   - 两个位点都是 **1H** → **单键**；
+   - 两个位点都是 **2H** → **双键**；
+   - 1H + 2H（或其它组合）→ **不成键**（splice 失败并计入 `splice_fail`）。
+
+相关 CLI：
+
+```bash
+# CSV 导入默认只保留 C 位点、排除甲基；可显式覆盖
+python3 -m molassembly.cli fragments ingest --db out/m.db --csv frag.csv   --site-elements C                 # 默认值；可设为 C,N,O,S
+#  --include-methyl-sites            # 默认关闭
+
+python3 -m molassembly.cli fragments build --db out/m.db --name 苯 --smiles c1ccccc1   --site-elements C
+
+# 核心左右臂开放位点序号（sites 列表序号）；例如选两个 2H 位点做双键核心
+python3 -m molassembly.cli assembly run --db out/m.db   --core-units 20 --core-open-sites 1,2 --layers 2
+```
+
+自动化行为：
+
+- `chem.find_coupling_sites` 仍按 `SiteConfig` 识别；CSV 流水线/`fragments build` 默认使用 `SiteConfig(elements=("C",), include_methyl=False)`；
+- `chem.splice_molecules` 内部调用 `resolve_bond_order`：只允许碳、非甲基、H 数匹配的位点对；双键删除每个位点的两个 H，默认键长 1.34 Å；
+- `SpliceConfig.bond_type` 默认 **0=auto**；显式 1/2 与 H 数规则冲突时 splice 失败；
+- `SiteSpec.h_count` 记录位点显式 H 数（1/2）；
+- `--assess-intermediates` 同样适用于新生成的单/双键产物。
+
+### 3.7 CSV 片段批量导入、增量去重与 3D 优化
+
+
 
 当片段以 CSV 分批提供（只有 `smiles`，没有 3D/几何信息）时使用 `fragments ingest`：逐行进入状态机（接收→校验→去重→3D 获取/优化→入库），并把逐行状态与迁移历史写入 DB 的 `fragment_ingest_rows`（schema v2）。
 

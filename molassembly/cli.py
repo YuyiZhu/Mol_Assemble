@@ -44,8 +44,8 @@ def _open_db(path: str, *, create: bool = True) -> Database:
     return Database(path, create=create)
 
 
-def _library_from_db(db: Database) -> FragmentLibrary:
-    lib = FragmentLibrary()
+def _library_from_db(db: Database, *, site_config=None) -> FragmentLibrary:
+    lib = FragmentLibrary(site_config=site_config)
     for frag in db.list_fragments(limit=None):
         lib._fragments[frag.fragment_id] = frag  # noqa: SLF001 - 同包内部组装
     return lib
@@ -165,7 +165,14 @@ def cmd_fragments_import(args: argparse.Namespace) -> int:
 
 def cmd_fragments_build(args: argparse.Namespace) -> int:
     """从 SMILES 构建单个片段并写入数据库（可指定显式位点）。"""
-    lib = FragmentLibrary()
+    from .config import SiteConfig
+
+    lib = FragmentLibrary(
+        site_config=SiteConfig(
+            elements=tuple(x.strip() for x in args.site_elements.split(",") if x.strip()),
+            include_methyl=bool(args.include_methyl_sites),
+        )
+    )
     explicit = None
     if args.explicit_sites:
         explicit = []
@@ -430,7 +437,15 @@ def cmd_fragments_ingest(args: argparse.Namespace) -> int:
             print(f"[xTB] 未检测到 {args.xtb_bin!r}：{hint}")
     db = _open_db(args.db)
     try:
-        library = _library_from_db(db)
+        from .config import SiteConfig
+
+        site_config = SiteConfig(
+            elements=tuple(x.strip() for x in args.site_elements.split(",") if x.strip()),
+            include_methyl=bool(args.include_methyl_sites),
+        )
+        config.site_elements = tuple(site_config.elements)
+        config.include_methyl = bool(site_config.include_methyl)
+        library = _library_from_db(db, site_config=site_config)
         report = FragmentIngestor(db, config, library=library).run(
             args.csv, progress=_ingest_progress_printer(not args.quiet)
         )
@@ -570,6 +585,14 @@ def _config_from_args(args: argparse.Namespace, library: FragmentLibrary) -> Ass
             core=CoreSpec(core_id="cli-core", units=units, joins=joins),
             layers=int(args.layers) if args.layers is not None else 2,
         )
+    # CLI 覆盖：--core-open-sites 指定左右臂开放位点序号
+    core_open = getattr(args, "core_open_sites", None)
+    if core_open:
+        parts = [x.strip() for x in str(core_open).split(",") if x.strip()]
+        if len(parts) != 2:
+            raise ValueError("--core-open-sites 需要两个整数序号，如 1,2")
+        config.core.open_sites = [int(x) for x in parts]
+
     # CLI 覆盖：--core-units 显式指定时覆盖配置文件中的 core
     if getattr(args, "core_units", None):
         units = [u.strip() for u in str(args.core_units).split(",") if u.strip()]
@@ -1100,6 +1123,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument("--smiles", required=True)
     p_build.add_argument("--id", default=None, help="自定义 fragment_id")
     p_build.add_argument("--explicit-sites", default=None, help="显式位点，如 '0,6;1,7'")
+    p_build.add_argument("--site-elements", default="C",
+                         help="允许作为结合位点的元素，逗号分隔（默认仅 C）")
+    p_build.add_argument("--include-methyl-sites", action="store_true",
+                         help="把甲基 CH3 也作为结合位点（默认排除）")
     p_build.set_defaults(func=cmd_fragments_build)
     p_list = fsub.add_parser("list", help="列出片段")
     add_db(p_list)
@@ -1132,6 +1159,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_ingest.add_argument("--smiles-col", default="smiles", help="SMILES 列名（默认 smiles）")
     p_ingest.add_argument("--name-col", default="name", help="名称列名（默认 name，可缺省）")
     p_ingest.add_argument("--id-col", default="", help="可选：fragment_id 列名")
+    p_ingest.add_argument("--site-elements", default="C",
+                          help="允许作为结合位点的元素，逗号分隔（默认仅 C）")
+    p_ingest.add_argument("--include-methyl-sites", action="store_true",
+                          help="把甲基 CH3 也作为结合位点（默认排除；用户规则：甲基不成键）")
     p_ingest.add_argument("--method", choices=["auto", "ff", "xtb", "none"], default="auto",
                           help="3D 优化方法：auto(xTB可用则用)/ff/xtb/none")
     p_ingest.add_argument("--ff", choices=["MMFF", "UFF"], default="MMFF", help="力场（默认 MMFF94）")
@@ -1188,6 +1219,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--fragments-dir", help="片段 .mol 目录（不传则从 DB/JSON 读取）")
     p_run.add_argument("--core-units", help="核心片段 id，逗号分隔（1 或 2 个）；传 auto 从片段库自动选择")
     p_run.add_argument("--core-joins", help="两片段核心拼接位点序号，如 0,0")
+    p_run.add_argument("--core-open-sites", default=None,
+                       help="核心左右臂开放位点序号（片段 sites 列表序号），如 1,2；缺省自动选")
     p_run.add_argument("--auto-core-strategy", default="auto",
                        help="--core-units auto 时的选择策略（auto/most-sites/most-rings/smallest 或 name:/fragment:）")
     p_run.add_argument("--layers", type=int, default=None, help="每臂延伸层数 n")
