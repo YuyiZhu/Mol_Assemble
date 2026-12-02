@@ -339,7 +339,7 @@ python3 -m molassembly.cli assembly run --db out/molassembly.db --config example
 | `max_products` / `max_states_per_layer` | 规模上限（截断会标记 `truncated`） |
 | `n_workers` / `chunk_size` | 进程数（0=自动）/ 并行 chunk 大小 |
 | `dedupe_against_db` | 最终产物与 DB 去重（默认 true） |
-| `assess_intermediates` | 默认只评估最终产物；true 时 arm 节点也并行评估并入库（status=pass/warn/reject），`stats.assessed` 计入中间态 |
+| `assess_intermediates` | 默认只评估最终产物；true 时 **core + arm** 也并行评估并入库（arm status=pass/warn/reject；core 保留 core 状态但写 assessment），`stats.assessed` 计入中间态；CLI：`--assess-intermediates` |
 | `store_intermediates` | **`layers>0` 时必须为 true**（线性链父节点/回放依赖中间态入库；false 会被拒绝运行；`layers=0` 无中间态可存） |
 | `store_rejected` | 是否把 reject 产物也入库（默认 false，作用于最终产物） |
 | `assess.relax` 等 | 评估/松弛参数 |
@@ -385,9 +385,10 @@ python3 -m molassembly.cli assembly run --db out/molassembly.db \
 | `--growth-strategy {farthest,first,all}` | 延伸位点策略（`farthest` = 拓扑距离最远 + 确定性 tie-break） |
 | `--torsion-samples N` | 新键轴二面角采样数（0/1 关闭；默认 24） |
 | `--relax` | 评估时做局部 MMFF 松弛 |
+| `--assess-intermediates` | 开启 core 与每层 arm 中间态评估（默认只评估最终产物） |
 | `--quiet` | 不打印进度 |
 
-**配置优先级**：给 `--config` 时先加载 JSON，然后**命令行显式给出的** `--layers/--workers/--fragment-ids/--max-products/--max-states/--growth-strategy/--torsion-samples/--relax` 覆盖配置对应字段；`--core-units/--core-joins` 只在没有 `--config` 时用于构造核心。两者混用时以 `--config` 的核心为准。
+**配置优先级**：给 `--config` 时先加载 JSON，然后**命令行显式给出的** `--layers/--workers/--fragment-ids/--max-products/--max-states/--growth-strategy/--torsion-samples/--relax/--assess-intermediates` 覆盖配置对应字段；`--core-units/--core-joins` 只在没有 `--config` 时用于构造核心。两者混用时以 `--config` 的核心为准。
 
 ### 5.3 进度与结果
 
@@ -794,7 +795,7 @@ python3 -m molassembly identify --mol some.mol --compare-mol other.mol --json
 | `fragments list` | 列出片段 | `--db [--json]` |
 | `fragments show` | 片段详情 | `--db --id [--json]` |
 | `fragments delete` | 删除片段 | `--db --id` |
-| `assembly run` | 执行逐层组合 | `--db [--config] [--fragments] [--core-units id[,id] 或 auto] [--auto-core-strategy] [--layers] [--workers] [--max-products] [--relax]` |
+| `assembly run` | 执行逐层组合 | `--db [--config] [--fragments] [--core-units id[,id] 或 auto] [--auto-core-strategy] [--layers] [--workers] [--max-products] [--relax] [--assess-intermediates]` |
 | `products list` | 查询节点 | `--db [--kind] [--layer] [--status] [--min-score] [--order-by] [--json]` |
 | `products show` | 节点详情 | `--db --id [--json]` |
 | `products update` | 更新状态 | `--db --id --status` |
@@ -866,7 +867,7 @@ CLI `export` 支持 `--layer/--status/--min-score`；更细的条件（`run_id`/
 `layers>0` 时当前实现强制为 `true`：线性链组合的 `parent_id` 与回放依赖真实中间节点入库；显式 `false` 会被 `run_assembly` 以清晰 ValueError 拒绝。`layers=0` 没有中间态，不受此限制（未来可能支持不落 molblock 的轻量中间态）。
 
 **Q12：想让中间态也有评估结果？**
-在配置 JSON 中设置 `"assess_intermediates": true`：arm 节点会并行评估并随入库写入 `assessment_json`/`score_total`/`status`，`stats.assessed` 也计入中间态（中间态的 reject 仍会入库；`store_rejected` 只作用于最终产物）。
+在配置 JSON 中设置 `"assess_intermediates": true`，或给 `assembly run` 加 `--assess-intermediates`：**core 种子与 arm 节点**都会并行评估并随入库写入 `assessment_json`/`score_total`；arm 的 `status` 写 pass/warn/reject，core 保留 `status=core` 但 `assessment` 有完整分数/告警。`stats.assessed` 计入 core+arm+最终产物（中间态的 reject 仍会入库；`store_rejected` 只作用于最终产物）。
 
 ---
 

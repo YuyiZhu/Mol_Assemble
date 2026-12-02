@@ -594,6 +594,8 @@ def _config_from_args(args: argparse.Namespace, library: FragmentLibrary) -> Ass
         config.max_states_per_layer = int(args.max_states)
     if args.relax:
         config.assess.relax = True
+    if getattr(args, "assess_intermediates", False):
+        config.assess_intermediates = True
     if args.growth_strategy:
         config.growth_site_strategy = args.growth_strategy
     if args.torsion_samples is not None:
@@ -1196,6 +1198,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--growth-strategy", choices=["farthest", "first", "all"], default=None)
     p_run.add_argument("--torsion-samples", type=int, default=None, help="新键轴二面角采样数")
     p_run.add_argument("--relax", action="store_true", help="评估时做局部 MMFF 松弛")
+    p_run.add_argument("--assess-intermediates", action="store_true",
+                       help="评估 core 与每层 arm 中间态（默认只评估最终产物）")
     p_run.add_argument("--quiet", action="store_true", help="不打印进度")
     p_run.set_defaults(func=cmd_assembly_run)
 

@@ -713,6 +713,38 @@ def run_assembly(
         emit({"event": "run_start", "run_id": run_id, "layers": config.layers,
               "candidates": len(candidates), "workers": stats["n_workers"]})
 
+        # 3.5) 可选：评估核心种子（与 arm 中间态一起由 assess_intermediates 控制）
+        core_assessment = None
+        if config.assess_intermediates:
+            from . import assess as assess_mod
+
+            _t0 = time.perf_counter()
+            try:
+                core_assessment = assess_mod.assess_molecule(
+                    seed.mol,
+                    config=config.assess,
+                    molblock=seed.molblock,
+                    context={
+                        "layer": 0,
+                        "n_fragments": len(seed.seed_fragment_ids),
+                        "bond_type": int(config.splice.bond_type),
+                    },
+                )
+                stats["assessed"] += 1
+            except Exception as exc:  # noqa: BLE001 - 核心评估失败不应中断组合
+                logger.warning("核心种子评估失败（继续组合）：%s", exc)
+            stats["timings"]["assess_sec"] += time.perf_counter() - _t0
+            emit(
+                {
+                    "event": "assess_core",
+                    "ok": core_assessment is not None,
+                    "status": core_assessment.status if core_assessment else "",
+                    "score_total": (
+                        core_assessment.scores.get("total", 0.0) if core_assessment else None
+                    ),
+                }
+            )
+
         # 4) 写入核心种子节点
         now = utcnow_str()
         seed_rec = ProductRecord(
@@ -736,6 +768,7 @@ def run_assembly(
             atom_sources=seed.atom_sources,
             open_sites=seed.open_sites,
             seed_json=seed.seed_json,
+            assessment=core_assessment,
             status=Status.CORE.value,
             created_at=now,
             updated_at=now,

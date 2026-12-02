@@ -260,3 +260,36 @@ def test_fragments_ingest_requires_smiles_column(workdir):
         "fragments", "ingest", "--db", str(db), "--csv", str(path),
         "--method", "ff", "--workers", "1", "--quiet",
     ]) == 1
+
+
+def test_assembly_run_assess_intermediates_flag(workdir, capsys):
+    """--assess-intermediates 应评估 core 与 arm 中间态并写入 assessment。"""
+    paths = write_examples(workdir / "ex2")
+    db = workdir / "inter.db"
+    assert cli.main(["fragments", "import", "--db", str(db), "--json", str(paths["fragments_json"])]) == 0
+    lib = FragmentLibrary.from_json(paths["fragments_json"])
+    ids = [f.fragment_id for f in lib if f.name in ("苯", "吡啶", "噻吩")]
+    config = workdir / "inter_cfg.json"
+    config.write_text(
+        json.dumps({
+            "core": {"core_id": "bz", "units": [ids[0]]},
+            "layers": 1,
+            "fragment_ids": ids,
+            "n_workers": 1,
+            "chunk_size": 16,
+        }),
+        encoding="utf-8",
+    )
+    assert cli.main([
+        "assembly", "run", "--db", str(db), "--config", str(config),
+        "--assess-intermediates", "--quiet",
+    ]) == 0
+    capsys.readouterr()
+    from molassembly.db import Database
+
+    with Database(db, create=False) as d:
+        cores = list(d.iter_products(kind="core"))
+        arms = list(d.iter_products(kind="arm"))
+        assert cores and cores[0].assessment is not None
+        assert arms and all(a.assessment is not None for a in arms)
+        assert all(a.status in ("pass", "warn", "reject") for a in arms)

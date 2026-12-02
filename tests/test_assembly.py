@@ -277,12 +277,16 @@ def test_assess_intermediates(small_lib, tmp_path):
         cfg.assess_intermediates = True
         r = run_assembly(db, small_lib, cfg)
         assert r.ok
-        # 6 个 arm 中间态也被评估
-        assert r.stats["assessed"] == 21 + 6
+        # 6 个 arm 中间态 + 1 个 core 种子也被评估
+        assert r.stats["assessed"] == 21 + 6 + 1
         arms = list(db.iter_products(kind=Kind.ARM.value))
         assert len(arms) == 6
         assert all(a.assessment is not None for a in arms)
         assert all(a.status in ("pass", "warn", "reject") for a in arms)
+        cores = list(db.iter_products(kind=Kind.CORE.value))
+        assert len(cores) == 1
+        assert cores[0].assessment is not None
+        assert cores[0].status == "core"  # 角色状态保留 core，评估结果在 assessment/scores 中
     finally:
         db.close()
 

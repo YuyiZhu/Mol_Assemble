@@ -201,8 +201,8 @@ SQLite 要求：
    不再使用 3D 距离。原因：3D 距离在环上近似并列时会受构象/浮点误差影响，导致结果依赖片段构象、不可复现。
 3. **`store_intermediates` 必须为 True**（`layers>0` 时）：装配树 `parent_id` 与回放依赖真实中间态节点；
    置 False 会抛清晰 ValueError。`layers=0` 无中间态，不受限。
-4. **`assess_intermediates=True`** 时 arm 节点也并行评估并入库（status 为 pass/warn/reject，reject 也入库，
-   `store_rejected` 只作用于最终产物）。
+4. **`assess_intermediates=True`** 时 **core 种子与 arm 节点**也评估并入库：arm 的 status 为 pass/warn/reject（reject 也入库，
+   `store_rejected` 只作用于最终产物）；core 保留 `status=core`，评估结果写入 `assessment`/`score_total`。CLI 对应 `assembly run --assess-intermediates`。
 5. **配置字段最终集合**：
    - `AssemblyConfig`: `core, layers, fragment_ids, min_inner_sites, allow_terminal_monotopic,
      growth_site_strategy, max_products, max_states_per_layer, dedupe_against_db, assess_intermediates,
@@ -267,5 +267,5 @@ SQLite 要求：
 6. **CLI**：`fragments ingest|ingest-log`、`core suggest|extract`、`assembly run --core-units auto [--auto-core-strategy ...]`；
    `fragments list/show` 展示 `props["prep"]` 3D 元数据。
 7. **示例数据**：`examples/fragments.csv`、`examples/fragments_batch2.csv`（演示跨批次去重）。
-8. **测试**：新增 `tests/test_prep.py`、`tests/test_pipeline.py`、`tests/test_core.py`，并扩展 db/cli 测试；总计 186 passed。
+8. **测试**：新增 `tests/test_prep.py`、`tests/test_pipeline.py`、`tests/test_core.py`，并扩展 db/cli/assembly 测试；总计 187 passed。
 9. **回放协议**：`provenance.verify_provenance` 回放时先模拟 arm 分子 molblock 跨进程序列化边界（core/arm 每步 `mol_to_molblock -> load_molblock`），否则新手性中心的显式立体标签与组装时不一致，会误报 InChIKey mismatch。

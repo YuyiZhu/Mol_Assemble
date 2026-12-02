@@ -474,7 +474,7 @@ validity_score = 硬失败=0；否则按 flags/metric 惩罚
 
 补充约定：
 
-- `assess_intermediates=False` 时中间态不经过评估层，`status` 由装配层写为 `intermediate`（arm）或 `core`；`True` 时中间态也会评估并按评估状态（pass/warn/reject）入库。
+- `assess_intermediates=False` 时中间态不经过评估层，`status` 由装配层写为 `intermediate`（arm）或 `core`；`True` 时 **core 种子与 arm 中间态都会评估**：arm 按评估状态（pass/warn/reject）入库，core 保留 `status=core` 但把评估结果写入 `assessment`/`score_total`（CLI：`--assess-intermediates`）。
 - `warn_score=0.45` 当前仅记录在 `details["thresholds"]` 中，**不参与状态判定**（契约状态只有 pass/warn/reject 三档；是否拒绝由硬失败决定，不能只按分数误杀）。
 
 ### 3.5 可选 MMFF 局部松弛（relax）
@@ -494,7 +494,7 @@ validity_score = 硬失败=0；否则按 flags/metric 惩罚
 | 场景 | 行为 |
 |---|---|
 | 最终产物（`kind='product'`） | 默认必评估：`_assess_states` → severity 分流；`reject` 默认不入库（`store_rejected=False`），`pass/warn` 入库并带 `assessment_json`/`score_total` |
-| 中间态（`kind='arm'`） | 默认不评估（`assess_intermediates=False`，控制耗时）；`assess_intermediates=True` 时 arm 节点也**并行评估并入库**（`status=pass/warn/reject`），`stats.assessed` 计入中间态；中间态的 reject 仍会入库（`store_rejected` 只作用于最终产物，以代码为准） |
+| 中间态（`kind='arm'`/`kind='core'`） | 默认不评估（`assess_intermediates=False`，控制耗时）；`assess_intermediates=True` 时 **core 种子 + arm 节点**也**并行评估并入库**（arm 的 `status=pass/warn/reject`；core 保留 `status=core` 但写 `assessment`），`stats.assessed` 计入中间态；中间态的 reject 仍会入库（`store_rejected` 只作用于最终产物，以代码为准） |
 | 评估输入 | `assess_molecule(mol, config, junction_atoms=splice 返回的两个成键原子, molblock=..., context={layer,n_fragments,bond_type})` |
 | 评估失败 | 捕获异常 → 生成 `status="reject"`/`valid=False` 的兜底结果（不中断整次运行） |
 | 剪枝 | 需要时可用 `status`/`total` 做 beam 剪枝（如 `max_states_per_layer` 按分数保留）【可选/待实现】 |
@@ -651,7 +651,7 @@ validity_score = 硬失败=0；否则按 flags/metric 惩罚
 | `fragment_ids` | `None`（全库） | 限定参与组合的片段集合，控制候选规模 |
 | 对称类去重 | 开启（`attach_classes` 按 `symmetry_rank`） | 等价位点不重复枚举 |
 | 跳过不可用片段 | 自动 | 没有位点/不能继续延伸的片段不进入对应层 |
-| 中间态评估 | `assess_intermediates=False` | 默认只评估最终产物；设为 True 时 arm 节点也并行评估并入库（status=pass/warn/reject），`stats.assessed` 计入中间态 |
+| 中间态评估 | `assess_intermediates=False` | 默认只评估最终产物；设为 True 时 **core + arm** 也并行评估并入库（arm status=pass/warn/reject；core 保留 core 状态但写 assessment），`stats.assessed` 计入中间态 |
 | 存储策略 | `store_intermediates=True`（`layers>0` 时**强制**）、`store_rejected=False` | 中间态必须入库：线性链的 `parent_id`/回放依赖真实中间节点，显式 `False`（且 `layers>0`）时 `run_assembly` 抛 ValueError 拒绝运行；`layers=0` 无中间态可存；reject 默认不写库（最终产物） |
 
 > 剪枝意味着「不再枚举被截断的候选」，会牺牲完备性换取可控时间/空间；生产使用时应记录 `max_products/max_states_per_layer` 与 `truncated` 状态，避免把「截断」误读为「穷尽」。
@@ -926,7 +926,7 @@ cfg = load_assembly_config("config.json")   # JSON → AssemblyConfig（纯 data
 | `max_products` | None | 最终产物数量上限（达到即停止，标记 truncated） |
 | `max_states_per_layer` | None | 每层中间态上限（防爆炸） |
 | `dedupe_against_db` | True | 最终产物与 DB 已有分子去重 |
-| `assess_intermediates` | False | 默认只评估最终产物；True 时 arm 节点也并行评估并入库（status=pass/warn/reject），`stats.assessed` 计入中间态 |
+| `assess_intermediates` | False | 默认只评估最终产物；True 时 **core + arm** 也并行评估并入库（arm status=pass/warn/reject；core 保留 core 状态但写 assessment），`stats.assessed` 计入中间态 |
 | `store_rejected` | False | 是否把 reject 产物也写入 DB |
 | `store_intermediates` | True | **`layers>0` 时必须为 True**（线性链父节点/回放依赖中间态入库；False 会抛 ValueError 拒绝运行；`layers=0` 无中间态可存） |
 | `n_workers` | 0 | 0 = 自动 `min(8, cpu)` |
@@ -1117,7 +1117,7 @@ xTB 是**外部可选依赖**：`xtb_bin` / `xtb_gfn` / `xtb_extra_args` / `xtb_
 | `examples/fragments.csv` / `fragments_batch2.csv` | ✅ | — | 8 片段示例 CSV（含 name/smiles 列）；batch2 = 1 重复 + 2 新片段，用于演示跨批去重 |
 | `scripts/` | ✅ | — | `make_examples.py`（示例片段生成）、`benchmark.py`（基准；输出 `docs/04_benchmark_data.md`）、`build_report.py`（生成 `docs/molassembly_技术报告.pdf`） |
 
-> 交付前会以最终文件清单校对本表。README「快速开始」中的 `init-db → fragments import/ingest → core extract/assembly run → products list → trace → export` 流程已按当前 CLI 验证（示例片段 CSV/JSON、`layers=1/2`）；一键 `demo`（`--layers 2 --workers 4`）已由项目维护者端到端验证通过（片段→组合→评估→去重→追溯回放→导出）。`benchmark` 正式数据已回填至 `docs/04_benchmark.md`（原始数据 `docs/04_benchmark_data.md/.json`）。当前测试套件 `python3 -m pytest tests/ -q` 全绿：**186 passed**（collect 分项：chem 24、assess 44、db 29、assembly 15、provenance 13、fragments 11、cli 12、config 6、identity 9、original_repo 2、prep 8、pipeline 8、core 5；以实际运行输出为准）。
+> 交付前会以最终文件清单校对本表。README「快速开始」中的 `init-db → fragments import/ingest → core extract/assembly run → products list → trace → export` 流程已按当前 CLI 验证（示例片段 CSV/JSON、`layers=1/2`）；一键 `demo`（`--layers 2 --workers 4`）已由项目维护者端到端验证通过（片段→组合→评估→去重→追溯回放→导出）。`benchmark` 正式数据已回填至 `docs/04_benchmark.md`（原始数据 `docs/04_benchmark_data.md/.json`）。当前测试套件 `python3 -m pytest tests/ -q` 全绿：**187 passed**（collect 分项：chem 24、assess 44、db 29、assembly 15、provenance 13、fragments 11、cli 13、config 6、identity 9、original_repo 2、prep 8、pipeline 8、core 5；以实际运行输出为准）。
 
 ---
 
