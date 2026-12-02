@@ -267,4 +267,5 @@ SQLite 要求：
 6. **CLI**：`fragments ingest|ingest-log`、`core suggest|extract`、`assembly run --core-units auto [--auto-core-strategy ...]`；
    `fragments list/show` 展示 `props["prep"]` 3D 元数据。
 7. **示例数据**：`examples/fragments.csv`、`examples/fragments_batch2.csv`（演示跨批次去重）。
-8. **测试**：新增 `tests/test_prep.py`、`tests/test_pipeline.py`、`tests/test_core.py`，并扩展 db/cli 测试；总计 184 passed。
+8. **测试**：新增 `tests/test_prep.py`、`tests/test_pipeline.py`、`tests/test_core.py`，并扩展 db/cli 测试；总计 186 passed。
+9. **回放协议**：`provenance.verify_provenance` 回放时先模拟 arm 分子 molblock 跨进程序列化边界（core/arm 每步 `mol_to_molblock -> load_molblock`），否则新手性中心的显式立体标签与组装时不一致，会误报 InChIKey mismatch。

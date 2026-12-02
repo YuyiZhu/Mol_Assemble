@@ -521,6 +521,10 @@ def verify_provenance(db: "Database", library: FragmentLibrary, product_id: int)
         cur_sources = built.atom_sources
         if root.inchi_key and chem.mol_properties(cur_mol)["inchi_key"] != root.inchi_key:
             report["errors"].append(f"core #{root.product_id}: InChIKey mismatch")
+        # 组装引擎的 arm 以 molblock 形式跨进程传递：父分子在 worker 里会被重新解析。
+        # 回放必须先模拟这一序列化边界，否则父分子的显式立体标签与组装时不同，
+        # 会在"新生成的手性中心"上产生 InChIKey 差异（见 test_provenance 回放用例）。
+        cur_mol = chem.load_molblock(chem.mol_to_molblock(cur_mol))
         if root.atom_sources and len(root.atom_sources) == len(cur_sources):
             if [(a.fragment_id, a.frag_atom_idx) for a in root.atom_sources] != [
                 (a.fragment_id, a.frag_atom_idx) for a in cur_sources
@@ -550,6 +554,8 @@ def verify_provenance(db: "Database", library: FragmentLibrary, product_id: int)
             cur_sources = merge_atom_sources(cur_sources, str(node.fragment_id), splice)
             if node.inchi_key and splice.inchi_key != node.inchi_key:
                 report["errors"].append(f"node #{node.product_id}: InChIKey mismatch")
+            # 中间节点会再次作为下一层 arm 的父分子跨进程传递，同样需要 molblock 往返
+            cur_mol = chem.load_molblock(chem.mol_to_molblock(cur_mol))
             if node.atom_sources and len(node.atom_sources) == len(cur_sources):
                 if [(a.fragment_id, a.frag_atom_idx) for a in node.atom_sources] != [
                     (a.fragment_id, a.frag_atom_idx) for a in cur_sources

@@ -589,7 +589,7 @@ python3 -m pytest tests/test_core.py -q
 python3 -m pytest tests/test_cli.py -q
 ```
 
-当前测试套件共 **185 个测试全部通过**（`python3 -m pytest tests/ -q`；collect 分项：chem 24 / assess 44 / db 29 / assembly 15 / provenance 12 / fragments 11 / cli 12 / config 6 / identity 9 / original_repo 2 / prep 8 / pipeline 8 / core 5）。约定：测试离线、快速（单文件 < 30 s）、使用 `tmp_path`、不写项目目录外文件。
+当前测试套件共 **186 个测试全部通过**（`python3 -m pytest tests/ -q`；collect 分项：chem 24 / assess 44 / db 29 / assembly 15 / provenance 13 / fragments 11 / cli 12 / config 6 / identity 9 / original_repo 2 / prep 8 / pipeline 8 / core 5）。约定：测试离线、快速（单文件 < 30 s）、使用 `tmp_path`、不写项目目录外文件。
 
 **性能基准**（方法学与指标定义见 [docs/04_benchmark.md](docs/04_benchmark.md)；原始数据待 `docs/04_benchmark_data.md`）：
 
@@ -609,7 +609,7 @@ python3 scripts/benchmark.py --out docs/04_benchmark_data.md
 
 **已实现并经过集成验证（以代码为准）**：数据模型/配置（`models.py`/`config.py`）、单步拼接与位点识别（`chem.py`）、片段库（`fragments.py`）、**CSV 片段提供流水线（`pipeline.py` 状态机 + `prep.py` 两阶段 3D + `core.py` 核心自动提取）**、多套唯一标识/多语义去重键（`identity.py`）、结构评估（`assess.py`）、SQLite 数据层（`db.py`，schema v2 + `existing_smiles` 兜底去重 + `fragment_ingest_rows`）、逐层并行组合（`assembly.py`，支持 `--core-units auto`）、溯源/回放/导出（`provenance.py`）、命令行（`cli.py` + `__main__.py`，新增 `identify`/`fragments ingest/ingest-log/export/validate`/`core suggest/extract`）、示例片段与配置生成（`examples.py` + `scripts/make_examples.py`）。
 
-本轮要点：**身份计算剔除 3D 构象/atom map**（InChI 不再因构象差异产生不同 key）；InChI 失败时最终产物跨 run 去重使用 canonical SMILES 兜底；**原仓库清理**：预组合产物与原型源码均已删除、不再随项目分发，仅保留两个输入片段于 `examples/original_repo/`（见「已知限制」）；**CSV 片段提供流水线**：增量导入状态机 + 片段级 InChIKey 去重 + ETKDG/力场/xTB 两阶段 3D（xTB 可选、auto 回退）+ `core suggest/extract` 自动核心 + `assembly run --core-units auto`；`python3 -m molassembly.cli demo --workdir /tmp/demo_test --layers 2 --workers 4 --force` 已由项目维护者端到端验证通过（片段→组合→评估→去重→查询→追溯回放→导出，4568 拼接/2078 产物/570 arm）；`python3 -m pip wheel --no-deps .` 可构建 `molassembly-0.2.0` wheel，安装后 `molassembly --help` 可用；`python3 -m pytest tests/ -q` 当前 **185 passed**。
+本轮要点：**身份计算剔除 3D 构象/atom map**（InChI 不再因构象差异产生不同 key）；InChI 失败时最终产物跨 run 去重使用 canonical SMILES 兜底；**原仓库清理**：预组合产物与原型源码均已删除、不再随项目分发，仅保留两个输入片段于 `examples/original_repo/`（见「已知限制」）；**CSV 片段提供流水线**：增量导入状态机 + 片段级 InChIKey 去重 + ETKDG/力场/xTB 两阶段 3D（xTB 可选、auto 回退）+ `core suggest/extract` 自动核心 + `assembly run --core-units auto`；**回放校验**模拟 arm molblock 跨进程序列化边界（修复新手性中心回放误报 InChIKey mismatch）；`python3 -m molassembly.cli demo --workdir /tmp/demo_test --layers 2 --workers 4 --force` 已由项目维护者端到端验证通过（片段→组合→评估→去重→查询→追溯回放→导出，4568 拼接/2078 产物/570 arm）；`python3 -m pip wheel --no-deps .` 可构建 `molassembly-0.2.0` wheel，安装后 `molassembly --help` 可用；`python3 -m pytest tests/ -q` 当前 **186 passed**。
 
 **已知限制**：
 

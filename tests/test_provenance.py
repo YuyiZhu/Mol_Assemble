@@ -280,3 +280,41 @@ def test_depict_provenance_svg(chain_db):
     svg = provenance.depict_provenance_svg(prod, size=(400, 300))
     assert svg.startswith("<?xml") or svg.startswith("<svg") or "<svg" in svg
     assert "svg" in svg
+
+
+def test_verify_replay_handles_new_stereocenters_across_serialization(tmp_path):
+    """回归：arm 分子以 molblock 跨进程传递；回放必须模拟该序列化边界。
+
+    含手性中心的核心 + 两层组合会生成"新手性中心"；若回放直接用内存分子拼接，
+    父分子的显式立体标签与组装时不一致，verify 会误报 InChIKey mismatch。
+    """
+    from molassembly.assembly import run_assembly
+    from molassembly.config import AssemblyConfig, CoreSpec
+    from molassembly.db import Database
+    from molassembly.fragments import FragmentLibrary
+
+    db = Database(tmp_path / "stereo.db")
+    try:
+        lib = FragmentLibrary()
+        core = lib.add_from_smiles("chiral-core", "C1CC[C@H](C)C1")
+        arm1 = lib.add_from_smiles("ethyl", "CC")
+        arm2 = lib.add_from_smiles("ethanol", "CCO")
+        for frag in (core, arm1, arm2):
+            db.upsert_fragment(frag)
+        cfg = AssemblyConfig(
+            core=CoreSpec(core_id="chiral", units=[core.fragment_id]),
+            layers=2,
+            fragment_ids=[arm1.fragment_id, arm2.fragment_id],
+            n_workers=1,
+            chunk_size=16,
+            max_products=20,
+        )
+        result = run_assembly(db, lib, cfg)
+        assert result.ok, result.error
+        products = db.list_products(kind="product", limit=5)
+        assert products
+        for product in products:
+            report = provenance.verify_provenance(db, lib, product.product_id)
+            assert report["ok"], report["errors"]
+    finally:
+        db.close()
