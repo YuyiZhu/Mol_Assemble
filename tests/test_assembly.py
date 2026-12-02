@@ -424,3 +424,50 @@ def test_double_bond_rule_assembly(tmp_path):
         assert any(product.formula == "C12H22" for product in products)
     finally:
         db.close()
+
+
+def test_mixed_single_double_core_sides(tmp_path):
+    """core/中间体左右两侧可分别成单键/双键（按各自位点 H 数独立判定）。"""
+    from molassembly.config import SiteConfig
+
+    lib = FragmentLibrary(site_config=SiteConfig(elements=("C",), include_methyl=False))
+    core = lib.add_from_smiles("oxindole", "O=C1Cc2ccccc2N1")  # 含 1 个 2H + 多个 1H 碳位点
+    two_h_partner = lib.add_from_smiles("cyclohexane", "C1CCCCC1")   # 2H 饱和位点
+    one_h_partner = lib.add_from_smiles("benzene", "c1ccccc1")       # 1H 位点
+    h2 = [i for i, s in enumerate(core.sites) if s.h_count == 2]
+    h1 = [i for i, s in enumerate(core.sites) if s.h_count == 1]
+    assert h2 and h1
+    db = Database(tmp_path / "mixed.db")
+    try:
+        for frag in (core, two_h_partner, one_h_partner):
+            db.upsert_fragment(frag)
+        cfg = AssemblyConfig(
+            core=CoreSpec(core_id="mixed", units=[core.fragment_id], open_sites=[h2[0], h1[0]]),
+            layers=1,
+            fragment_ids=[two_h_partner.fragment_id, one_h_partner.fragment_id],
+            n_workers=1,
+            chunk_size=16,
+            store_rejected=True,  # 结构规则测试：即使评估拒收也保留节点以检查新键键级
+        )
+        result = run_assembly(db, lib, cfg)
+        assert result.ok, result.error
+        products = db.list_products(kind="product", limit=None)
+        assert products
+        from rdkit import Chem
+
+        found = False
+        for product in products:
+            source = {i: s.fragment_id for i, s in enumerate(product.atom_sources)}
+            mol = Chem.MolFromMolBlock(product.molblock, removeHs=False)
+            assert mol is not None
+            new_orders = sorted(
+                bond.GetBondTypeAsDouble()
+                for bond in mol.GetBonds()
+                if source[bond.GetBeginAtomIdx()] != source[bond.GetEndAtomIdx()]
+            )
+            if new_orders == [1.0, 2.0]:
+                found = True
+                break
+        assert found, "应至少有一个产物同时含单键和双键的新键"
+    finally:
+        db.close()
