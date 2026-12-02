@@ -196,7 +196,7 @@ python3 -m molassembly.cli fragments validate --db out/molassembly.db --json --s
 2. **甲基（CH3）不作为位点**（`fragments ingest`/`fragments build` 默认排除）；
 3. 新键键级由两个位点的**显式 H 数**自动决定：
    - 两个位点都是 **1H** → **单键**；
-   - 两个位点都是 **2H** → **双键**；
+   - 两个位点都是 **2H** → **双键**（额外要求两个位点碳均为**饱和 C**：成键前只连单键；=CH2 等不饱和 2H 碳不作为位点）；
    - 1H + 2H（或其它组合）→ **不成键**（splice 失败并计入 `splice_fail`）。
 
 相关 CLI：
@@ -215,7 +215,8 @@ python3 -m molassembly.cli assembly run --db out/m.db   --core-units 20 --core-o
 自动化行为：
 
 - `chem.find_coupling_sites` 仍按 `SiteConfig` 识别；CSV 流水线/`fragments build` 默认使用 `SiteConfig(elements=("C",), include_methyl=False)`；
-- `chem.splice_molecules` 内部调用 `resolve_bond_order`：只允许碳、非甲基、H 数匹配的位点对；双键删除每个位点的两个 H，默认键长 1.34 Å；
+- `chem.splice_molecules` 内部调用 `resolve_bond_order`：只允许碳、非甲基、H 数匹配的位点对；双键还要求饱和 C，删除每个位点的两个 H，默认键长 1.34 Å；
+- `find_coupling_sites` 会跳过不饱和 2H 碳（如末端 =CH2），避免生成累积双键产物；
 - `SpliceConfig.bond_type` 默认 **0=auto**；显式 1/2 与 H 数规则冲突时 splice 失败；
 - `SiteSpec.h_count` 记录位点显式 H 数（1/2）；
 - `--assess-intermediates` 同样适用于新生成的单/双键产物。

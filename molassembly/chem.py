@@ -255,6 +255,16 @@ def _make_site_spec(mol: Chem.Mol, ref: SiteRef, ranks: Sequence[int], heavy_deg
     )
 
 
+def is_saturated_carbon(atom: Chem.Atom) -> bool:
+    """碳原子在成键前是否为饱和 C（只连单键；含双/三/芳香键即不饱和）。"""
+    if atom.GetAtomicNum() != 6:
+        return False
+    for bond in atom.GetBonds():
+        if bond.GetBondType() in (Chem.BondType.DOUBLE, Chem.BondType.TRIPLE, Chem.BondType.AROMATIC):
+            return False
+    return True
+
+
 def find_coupling_sites(
     mol: Chem.Mol,
     config: SiteConfig | None = None,
@@ -306,6 +316,9 @@ def find_coupling_sites(
         if heavy_degree < int(cfg.min_heavy_degree):
             continue
         if not cfg.include_aromatic and atom.GetIsAromatic():
+            continue
+        # 2H 饱和碳才能形成双键；不饱和 2H 碳（如 =CH2）不是有效结合位点
+        if symbol == "C" and len(h_neighbors) == 2 and not is_saturated_carbon(atom):
             continue
         if not cfg.include_methyl and symbol == "C" and heavy_degree == 1 and len(h_neighbors) == 3:
             continue
@@ -656,6 +669,9 @@ def resolve_bond_order(
     if len(parent_h) == 1 and len(fragment_h) == 1:
         order = 1
     elif len(parent_h) == 2 and len(fragment_h) == 2:
+        # 2H+2H 只在两个位点都是饱和 C 时形成双键；含双/三/芳香键的 C 为不饱和，不成键
+        if not is_saturated_carbon(parent_atom) or not is_saturated_carbon(fragment_atom):
+            raise ValueError("2H 位点含不饱和碳（成键前有双键/芳香键），不能形成双键")
         order = 2
     else:
         raise ValueError(

@@ -886,6 +886,7 @@ cfg = load_assembly_config("config.json")   # JSON → AssemblyConfig（纯 data
 
 - 结合位点**只允许碳原子**；甲基（CH3，heavy_degree=1 且 3H）**不作为位点**；
 - 新键键级自动决定：**1H+1H → 单键；2H+2H → 双键；1H+2H（或其它 H 数组合）→ 不成键**；
+- **2H+2H 双键额外要求两个位点碳均为饱和 C**（成键前无 C=C/芳香键）；不饱和 2H 碳（=CH2 等）不作为位点，`find_coupling_sites` 直接跳过；
 - 非碳位点、甲基位点、混合 H 数组合在 `chem.resolve_bond_order` / `splice_molecules` 中拒绝并计入 `splice_fail`；
 - `SiteSpec.h_count` 记录位点原子显式 H 数；
 - CSV ingest / `fragments build` 默认 `SiteConfig(elements=("C",), include_methyl=False)`；可通过 CLI 覆盖。
@@ -1125,7 +1126,7 @@ xTB 是**外部可选依赖**：`xtb_bin` / `xtb_gfn` / `xtb_extra_args` / `xtb_
 | `examples/fragments.csv` / `fragments_batch2.csv` | ✅ | — | 8 片段示例 CSV（含 name/smiles 列）；batch2 = 1 重复 + 2 新片段，用于演示跨批去重 |
 | `scripts/` | ✅ | — | `make_examples.py`（示例片段生成）、`benchmark.py`（基准；输出 `docs/04_benchmark_data.md`）、`build_report.py`（生成 `docs/molassembly_技术报告.pdf`） |
 
-> 交付前会以最终文件清单校对本表。README「快速开始」中的 `init-db → fragments import/ingest → core extract/assembly run → products list → trace → export` 流程已按当前 CLI 验证（示例片段 CSV/JSON、`layers=1/2`）；一键 `demo`（`--layers 2 --workers 4`）已由项目维护者端到端验证通过（片段→组合→评估→去重→追溯回放→导出）。`benchmark` 正式数据已回填至 `docs/04_benchmark.md`（原始数据 `docs/04_benchmark_data.md/.json`）。当前测试套件 `python3 -m pytest tests/ -q` 全绿：**190 passed**（collect 分项：chem 25、assess 44、db 29、assembly 16、provenance 13、fragments 11、cli 13、config 6、identity 9、original_repo 2、prep 8、pipeline 9、core 5；以实际运行输出为准）。
+> 交付前会以最终文件清单校对本表。README「快速开始」中的 `init-db → fragments import/ingest → core extract/assembly run → products list → trace → export` 流程已按当前 CLI 验证（示例片段 CSV/JSON、`layers=1/2`）；一键 `demo`（`--layers 2 --workers 4`）已由项目维护者端到端验证通过（片段→组合→评估→去重→追溯回放→导出）。`benchmark` 正式数据已回填至 `docs/04_benchmark.md`（原始数据 `docs/04_benchmark_data.md/.json`）。当前测试套件 `python3 -m pytest tests/ -q` 全绿：**191 passed**（collect 分项：chem 26、assess 44、db 29、assembly 16、provenance 13、fragments 11、cli 13、config 6、identity 9、original_repo 2、prep 8、pipeline 9、core 5；以实际运行输出为准）。
 
 ---
 

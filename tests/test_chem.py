@@ -335,3 +335,19 @@ def test_splice_bond_order_follows_site_h_count(mol_from_smiles):
     )
     assert not non_carbon.ok
     assert "碳原子" in non_carbon.error
+
+
+def test_unsaturated_2h_carbon_is_not_a_site_and_cannot_form_double_bond(mol_from_smiles):
+    """2H 位点必须是饱和 C；=CH2 等不饱和 2H 碳不能作为位点/双键位点。"""
+    carbon_no_methyl = SiteConfig(elements=("C",), include_methyl=False)
+    ethylene = mol_from_smiles("C=C")
+    assert chem.find_coupling_sites(ethylene, carbon_no_methyl) == []
+    # 即使手工给出两个 2H 不饱和位点，splice 也必须拒绝双键
+    def first_h(atom_idx: int) -> int:
+        return next(nb.GetIdx() for nb in ethylene.GetAtomWithIdx(atom_idx).GetNeighbors() if nb.GetAtomicNum() == 1)
+    res = chem.splice_molecules(
+        ethylene, SiteRef(0, first_h(0)),
+        ethylene, SiteRef(1, first_h(1)),
+    )
+    assert not res.ok
+    assert "不饱和" in res.error or "饱和" in res.error
