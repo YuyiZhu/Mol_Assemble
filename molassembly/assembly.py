@@ -34,7 +34,7 @@ from typing import Any, Callable, Iterable, Sequence, TYPE_CHECKING
 from rdkit import Chem
 
 from . import chem, provenance
-from .config import AssemblyConfig, config_to_dict
+from .config import AssemblyConfig, PrepConfig, config_to_dict
 from .fragments import FragmentLibrary
 from .models import (
     Kind,
@@ -109,7 +109,7 @@ _WORKER: dict[str, Any] = {}
 
 
 def _worker_init(library_payload: dict[str, dict], worker_config: dict) -> None:
-    from .config import AssessConfig, SpliceConfig
+    from .config import AssessConfig, PrepConfig, SpliceConfig
 
     _WORKER.clear()
     _WORKER["library"] = library_payload
@@ -126,6 +126,19 @@ def _worker_init(library_payload: dict[str, dict], worker_config: dict) -> None:
             setattr(assess_cfg, key, value)
     _WORKER["splice_config"] = splice_cfg
     _WORKER["assess_config"] = assess_cfg
+    xtb_cfg = dict(worker_config.get("xtb_filter") or {})
+    _WORKER["xtb_filter"] = xtb_cfg
+    _WORKER["xtb_prep_config"] = (
+        PrepConfig(
+            method="xtb",
+            xtb_bin=str(xtb_cfg.get("xtb_bin", "xtb")),
+            xtb_gfn=str(xtb_cfg.get("gfn", "1")),
+            xtb_timeout_sec=float(xtb_cfg.get("timeout_sec", 600.0)),
+            require_xtb=True,
+        )
+        if xtb_cfg.get("enabled")
+        else None
+    )
 
 
 def _get_parent_mol(parent_key: int, molblock: str) -> Chem.Mol:
@@ -209,6 +222,73 @@ def _worker_splice_chunk(task: dict) -> list[dict]:
             out.append(base)
             continue
 
+        xtb_meta: dict[str, Any] = {}
+        xtb_cfg = _WORKER.get("xtb_filter") or {}
+        if xtb_cfg.get("enabled"):
+            from . import prep as prep_mod
+
+            opt_cfg = _WORKER.get("xtb_prep_config")
+            opt_mol, energy, version, xtb_error = prep_mod.optimize_with_xtb(splice.mol, opt_cfg)
+            if opt_mol is None:
+                base.update({
+                    "ok": False,
+                    "error": f"XTB_OPT_FAILED: {xtb_error}",
+                    "xtb_check": "error",
+                    "xtb_version": version,
+                })
+                out.append(base)
+                continue
+            junction = splice.junction
+            angle: float | None = None
+            definition = "unavailable"
+            if junction is not None:
+                angle, definition = chem.junction_dihedral(
+                    opt_mol, int(junction.parent_atom), int(junction.fragment_atom)
+                )
+            max_deg = float(xtb_cfg.get("max_dihedral_deg", 60.0))
+            xtb_meta = {
+                "xtb_check": "accepted",
+                "xtb_dihedral_deg": None if angle is None else float(angle),
+                "xtb_dihedral_def": definition,
+                "xtb_energy_eh": energy,
+                "xtb_version": version,
+            }
+            if angle is not None and angle > max_deg:
+                base.update({
+                    "ok": False,
+                    "error": (
+                        f"XTB_JUNCTION_DIHEDRAL_EXCEEDED: {angle:.2f} > {max_deg:g} "
+                        f"({definition})"
+                    ),
+                    "xtb_check": "rejected",
+                    "xtb_dihedral_deg": float(angle),
+                    "xtb_dihedral_def": definition,
+                    "xtb_energy_eh": energy,
+                    "xtb_version": version,
+                })
+                out.append(base)
+                continue
+            try:
+                props = chem.mol_properties(opt_mol)
+                splice.mol = opt_mol
+                splice.molblock = chem.mol_to_molblock(opt_mol)
+                splice.smiles = str(props["smiles"])
+                splice.inchi_key = str(props["inchi_key"])
+                splice.formula = str(props["formula"])
+                splice.mw = float(props["mw"])
+                splice.exact_mass = float(props["exact_mass"])
+                splice.n_atoms = int(props["n_atoms"])
+                splice.n_heavy_atoms = int(props["n_heavy_atoms"])
+            except Exception as exc:  # noqa: BLE001
+                base.update({
+                    "ok": False,
+                    "error": f"XTB_GEOMETRY_UPDATE_FAILED: {exc}",
+                    "xtb_check": "error",
+                    "xtb_version": version,
+                })
+                out.append(base)
+                continue
+
         try:
             sources = provenance.merge_atom_sources(parent_sources, fragment_id, splice)
             others: list[list] = []
@@ -249,6 +329,8 @@ def _worker_splice_chunk(task: dict) -> list[dict]:
                     "error": "",
                 }
             )
+            if xtb_meta:
+                base.update(xtb_meta)
         except Exception as exc:  # noqa: BLE001
             base["ok"] = False
             base["error"] = f"{type(exc).__name__}: {exc}"
@@ -305,6 +387,14 @@ class _Runner:
                 "torsion_samples": config.splice.torsion_samples,
             },
             "assess": _assess_config_to_dict(config),
+            "xtb_filter": {
+                "enabled": bool(config.xtb_filter.enabled),
+                "xtb_bin": str(config.xtb_filter.xtb_bin),
+                "gfn": str(config.xtb_filter.gfn),
+                "max_dihedral_deg": float(config.xtb_filter.max_dihedral_deg),
+                "timeout_sec": float(config.xtb_filter.timeout_sec),
+                "require_xtb": bool(config.xtb_filter.require_xtb),
+            },
         }
         self._pool: ProcessPoolExecutor | None = None
 
@@ -434,6 +524,13 @@ def _dedupe_results(results: Iterable[dict], *, seen: set[Any], stats: dict) -> 
     """
     kept: list[dict] = []
     for res in results:
+        xtb_check = str(res.get("xtb_check") or "")
+        if xtb_check == "accepted":
+            stats["xtb_opt"] = stats.get("xtb_opt", 0) + 1
+        elif xtb_check == "rejected":
+            stats["xtb_rejected"] = stats.get("xtb_rejected", 0) + 1
+        elif xtb_check == "error":
+            stats["xtb_fail"] = stats.get("xtb_fail", 0) + 1
         if not res.get("ok"):
             stats["splice_fail"] += 1
             if stats.get("splice_fail", 0) <= 3:
@@ -650,6 +747,9 @@ def run_assembly(
         "missing_identity": 0,
         "rejected": 0,
         "assessed": 0,
+        "xtb_opt": 0,
+        "xtb_rejected": 0,
+        "xtb_fail": 0,
         "inserted": {"core": 0, "arm": 0, "product": 0},
         "duplicates": {"core": 0, "arm": 0, "product": 0},
         "truncated": False,
@@ -676,6 +776,14 @@ def run_assembly(
                 "store_intermediates=False 会破坏装配树与回放：线性链组合要求中间态入库"
                 "（child.parent_id 需要指向真实节点）"
             )
+        if config.xtb_filter.enabled:
+            from . import prep as prep_mod
+
+            if not prep_mod.xtb_available(config.xtb_filter.xtb_bin):
+                raise ValueError(
+                    "xtb_filter 已启用，但 xTB 不可用："
+                    f"{config.xtb_filter.xtb_bin!r}（请安装 xTB 或关闭 xtb_filter）"
+                )
         if not library:
             raise ValueError("片段库为空")
 
@@ -690,6 +798,41 @@ def run_assembly(
         seed = provenance.build_core(config.core, library, config.splice)
         if not seed.ok or seed.mol is None:
             raise ValueError(f"核心构建失败：{seed.error}")
+
+        # 2.5) 可选：两片段核心本身也是一次拼接，同样做 xTB 优化 + 连接位点二面角过滤
+        if config.xtb_filter.enabled and seed.join_junction is not None:
+            from . import prep as prep_mod
+
+            core_xtb_cfg = PrepConfig(
+                method="xtb",
+                xtb_bin=str(config.xtb_filter.xtb_bin),
+                xtb_gfn=str(config.xtb_filter.gfn),
+                xtb_timeout_sec=float(config.xtb_filter.timeout_sec),
+                require_xtb=True,
+            )
+            opt_mol, _, _, core_xtb_error = prep_mod.optimize_with_xtb(seed.mol, core_xtb_cfg)
+            if opt_mol is None:
+                raise ValueError(f"两片段核心 xTB 优化失败：{core_xtb_error}")
+            core_angle, core_def = chem.junction_dihedral(
+                opt_mol,
+                int(seed.join_junction.parent_atom),
+                int(seed.join_junction.fragment_atom),
+            )
+            if core_angle is not None and core_angle > float(config.xtb_filter.max_dihedral_deg):
+                raise ValueError(
+                    "两片段核心连接位点二面角超阈值："
+                    f"{core_angle:.2f} > {config.xtb_filter.max_dihedral_deg:g} ({core_def})"
+                )
+            props = chem.mol_properties(opt_mol)
+            seed.mol = opt_mol
+            seed.molblock = chem.mol_to_molblock(opt_mol)
+            seed.smiles = str(props["smiles"])
+            seed.inchi_key = str(props["inchi_key"])
+            seed.formula = str(props["formula"])
+            seed.mw = float(props["mw"])
+            seed.exact_mass = float(props["exact_mass"])
+            seed.n_atoms = int(props["n_atoms"])
+            seed.n_heavy_atoms = int(props["n_heavy_atoms"])
 
         # 3) 片段枚举计划 / 候选片段
         plans = _build_plans(library, config, candidate_ids)

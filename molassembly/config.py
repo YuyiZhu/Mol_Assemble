@@ -121,6 +121,23 @@ class CoreSpec:
 
 
 @dataclass
+class XtbFilterConfig:
+    """每步拼接后的 xTB 优化 + 连接位点二面角过滤（可选，代价很高）。
+
+    对每次成功 splice 的中间分子运行外部 ``xtb --opt --gfn <GFN>``（用户要求默认 GFN1），
+    读取优化后几何，计算新键连接位点的二面角；超过阈值则丢弃该分支、继续尝试其他片段。
+    默认关闭；启用时必须存在可用的 xTB 可执行文件。
+    """
+
+    enabled: bool = False
+    xtb_bin: str = "xtb"             # xTB 可执行文件（PATH 或绝对路径）
+    gfn: str = "1"                   # 用户要求：GFN1-xTB
+    max_dihedral_deg: float = 60.0   # 连接位点二面角阈值（度）
+    timeout_sec: float = 600.0       # 单次 xTB 优化超时
+    require_xtb: bool = True         # 启用时 xTB 不可用 → 运行前直接报错
+
+
+@dataclass
 class AssemblyConfig:
     """逐层组合配置。"""
 
@@ -141,6 +158,7 @@ class AssemblyConfig:
     run_id: str = ""                     # 空 = 自动生成
     assess: AssessConfig = field(default_factory=AssessConfig)
     splice: SpliceConfig = field(default_factory=SpliceConfig)
+    xtb_filter: XtbFilterConfig = field(default_factory=XtbFilterConfig)
 
 
 # --------------------------------------------------------------------------- #
@@ -241,6 +259,13 @@ def core_spec_from_dict(data: dict[str, Any] | None) -> CoreSpec:
     return cfg
 
 
+def xtb_filter_config_from_dict(data: dict[str, Any] | None) -> XtbFilterConfig:
+    cfg = XtbFilterConfig()
+    for k, v in _filter_fields(XtbFilterConfig, data or {}).items():
+        setattr(cfg, k, v)
+    return cfg
+
+
 def assembly_config_from_dict(data: dict[str, Any]) -> AssemblyConfig:
     cfg = AssemblyConfig()
     for k in ("layers", "min_inner_sites", "allow_terminal_monotopic",
@@ -253,6 +278,7 @@ def assembly_config_from_dict(data: dict[str, Any]) -> AssemblyConfig:
     cfg.core = core_spec_from_dict(data.get("core"))
     cfg.assess = assess_config_from_dict(data.get("assess"))
     cfg.splice = splice_config_from_dict(data.get("splice"))
+    cfg.xtb_filter = xtb_filter_config_from_dict(data.get("xtb_filter"))
     if cfg.fragment_ids is not None:
         cfg.fragment_ids = [str(x) for x in cfg.fragment_ids]
     return cfg

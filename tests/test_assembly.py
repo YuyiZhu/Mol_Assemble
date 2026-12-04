@@ -471,3 +471,72 @@ def test_mixed_single_double_core_sides(tmp_path):
         assert found, "应至少有一个产物同时含单键和双键的新键"
     finally:
         db.close()
+
+
+_FAKE_XTB = '''#!/usr/bin/env python3
+"""fake xTB：--version / --opt；复制输入坐标到 xtbopt.xyz，供 per-splice 过滤测试。"""
+import sys
+from pathlib import Path
+
+if "--version" in sys.argv:
+    print("xtb version 6.6.1 (fake)")
+    sys.exit(0)
+input_path = Path(sys.argv[-1])
+lines = [ln for ln in input_path.read_text().splitlines() if ln.strip()]
+n = int(lines[0].split()[0])
+out = [str(n), "energy: -5.0000 gnorm: 0.001 xtb: 6.6.1"]
+out.extend(lines[2:2 + n])
+Path("xtbopt.xyz").write_text("\\n".join(out) + "\\n")
+print("TOTAL ENERGY      -5.0000 Eh")
+'''
+
+
+def test_xtb_per_splice_filter_accept_and_reject(small_lib, tmp_path):
+    """每步 splice 后调用 fake xTB；阈值 90 接受、阈值 -1 拒绝所有分支。"""
+    import stat
+
+    fake = tmp_path / "fake_xtb"
+    fake.write_text(_FAKE_XTB, encoding="utf-8")
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+
+    db = Database(tmp_path / "xtb_accept.db")
+    try:
+        cfg = _cfg(small_lib, layers=1, workers=1)
+        cfg.xtb_filter.enabled = True
+        cfg.xtb_filter.xtb_bin = str(fake)
+        cfg.xtb_filter.max_dihedral_deg = 90.0
+        result = run_assembly(db, small_lib, cfg)
+        assert result.ok, result.error
+        assert result.stats["xtb_opt"] > 0
+        assert result.stats["xtb_rejected"] == 0
+        assert result.stats["final_products"] > 0
+    finally:
+        db.close()
+
+    db2 = Database(tmp_path / "xtb_reject.db")
+    try:
+        strict = _cfg(small_lib, layers=1, workers=1)
+        strict.xtb_filter.enabled = True
+        strict.xtb_filter.xtb_bin = str(fake)
+        strict.xtb_filter.max_dihedral_deg = -1.0  # 任何二面角都超阈值
+        rejected = run_assembly(db2, small_lib, strict)
+        assert rejected.ok, rejected.error
+        assert rejected.stats["xtb_rejected"] > 0
+        assert rejected.stats["final_products"] == 0
+    finally:
+        db2.close()
+
+
+def test_xtb_filter_requires_available_binary(small_lib, tmp_path):
+    import pytest
+
+    db = Database(tmp_path / "xtb_missing.db")
+    try:
+        cfg = _cfg(small_lib, layers=1, workers=1)
+        cfg.xtb_filter.enabled = True
+        cfg.xtb_filter.xtb_bin = "definitely-no-such-xtb-binary"
+        result = run_assembly(db, small_lib, cfg)
+        assert not result.ok
+        assert "xTB" in result.error
+    finally:
+        db.close()

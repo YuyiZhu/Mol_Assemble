@@ -351,3 +351,27 @@ def test_unsaturated_2h_carbon_is_not_a_site_and_cannot_form_double_bond(mol_fro
     )
     assert not res.ok
     assert "不饱和" in res.error or "饱和" in res.error
+
+
+def test_junction_dihedral_ring_plane_and_torsion(mol_from_smiles):
+    """连接位点二面角：环-环用环平面夹角；非环退化为绕新键的四原子二面角。"""
+    biphenyl = mol_from_smiles("c1ccc(-c2ccccc2)cc1")
+    ring_info = biphenyl.GetRingInfo()
+    rings = [set(ring) for ring in ring_info.AtomRings()]
+    junction = None
+    for bond in biphenyl.GetBonds():
+        i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+        ri = next((r for r in rings if i in r), set())
+        rj = next((r for r in rings if j in r), set())
+        if ri and rj and ri != rj:
+            junction = (i, j)
+            break
+    assert junction is not None
+    angle, definition = chem.junction_dihedral(biphenyl, *junction)
+    assert definition == "ring_plane"
+    assert angle is not None and 0.0 <= angle <= 90.0
+
+    butane = mol_from_smiles("CCCC")
+    angle2, definition2 = chem.junction_dihedral(butane, 1, 2)
+    assert definition2 == "torsion"
+    assert angle2 is not None and 0.0 <= angle2 <= 90.0

@@ -343,7 +343,7 @@ def render_tree(records: list[dict[str, Any]], max_children: int = 200) -> str:
 # --------------------------------------------------------------------------- #
 FOLDER_PURPOSE: list[tuple[str, str, str]] = [
     ("molassembly/", "核心 Python 包", "数据模型、拼接几何、片段库、结构评估、SQLite 数据层、并行组合引擎、溯源与 CLI；唯一需要参与构建/安装的代码目录"),
-    ("tests/", "pytest 测试", "192 个测试：单元/集成测试 + CSV 流水线 + 核心自动提取 + 碳位点/H 数键级规则 + 混合单/双键 + 中间态评估 + CLI 端到端；离线、使用 tmp_path"),
+    ("tests/", "pytest 测试", "196 个测试：单元/集成测试 + CSV 流水线 + 核心自动提取 + 碳位点/H 数键级规则 + 混合单/双键 + 中间态评估 + xTB 拼接过滤 + CLI 端到端；离线、使用 tmp_path"),
     ("scripts/", "可执行脚本（不随包安装）", "示例片段生成（make_examples）、性能基准（benchmark）、本报告生成（build_report）"),
     ("examples/", "示例数据", "10 个示例片段的 JSON/3D .mol、单/双片段核心组装配置；demo 与文档命令直接使用"),
     ("examples/fragments/", "示例片段 3D 结构", "10 个 V2000 molblock 文件，文件名 = fragment_id.mol"),
@@ -974,7 +974,22 @@ def chapter_algorithms(story: list[Any]) -> None:
         "CSV pipeline / fragments build 默认: --site-elements C, 排除甲基\n"
         "SpliceConfig.bond_type 默认 0=auto; 双键默认键长 1.34 A"
     ))
-    story.append(H2("7.6 片段级可追溯"))
+    story.append(H2("7.6 可选：每步拼接后的 xTB 优化 + 连接位点二面角过滤"))
+    story.append(Paragraph(
+        escape(
+            "配置 assembly.xtb_filter（默认关闭）：每次 splice 成功后运行外部 xtb --opt --gfn 1，"
+            "读取优化几何并用 chem.junction_dihedral 计算连接位点二面角（环体系=两侧环平面夹角；"
+            "非环=绕新键四原子二面角，折叠到 0–90°）。超过阈值（默认 60°）则丢弃该分支、继续其他片段；"
+            "通过则采用优化后 3D 坐标继续下一层。两片段 core 也执行同样过滤。"
+        ),
+        STY["body"],
+    ))
+    story.append(code_block(
+        "stats: xtb_opt（通过并优化）/ xtb_rejected（二面角超阈值）/ xtb_fail（xTB 失败）\n"
+        "CLI: assembly run --xtb-opt --xtb-bin xtb --xtb-gfn 1 --xtb-dihedral-max 60\n"
+        "注意: 每个 splice 一次 xTB，成本高；启用时 xTB 必须可用（否则运行前报错）。"
+    ))
+    story.append(H2("7.7 片段级可追溯"))
     story.append(P(
         "每个产物原子记录 AtomSource(fragment_id, frag_atom_idx)，DB 中用 RLE JSON 压缩；"
         "每个节点记录 parent_id、fragment_id、连接位点、layer/depth 与装配树。"

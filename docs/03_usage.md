@@ -377,6 +377,7 @@ python3 -m molassembly.cli assembly run --db out/molassembly.db --config example
 | `n_workers` / `chunk_size` | 进程数（0=自动）/ 并行 chunk 大小 |
 | `dedupe_against_db` | 最终产物与 DB 去重（默认 true） |
 | `assess_intermediates` | 默认只评估最终产物；true 时 **core + arm** 也并行评估并入库（arm status=pass/warn/reject；core 保留 core 状态但写 assessment），`stats.assessed` 计入中间态；CLI：`--assess-intermediates` |
+| `xtb_filter` | 默认关闭；启用时每步 splice 后 `xtb --opt --gfn 1` 优化，并用连接位点二面角过滤（默认 60°）；字段 `enabled/xtb_bin/gfn/max_dihedral_deg/timeout_sec/require_xtb` |
 | `store_intermediates` | **`layers>0` 时必须为 true**（线性链父节点/回放依赖中间态入库；false 会被拒绝运行；`layers=0` 无中间态可存） |
 | `store_rejected` | 是否把 reject 产物也入库（默认 false，作用于最终产物） |
 | `assess.relax` 等 | 评估/松弛参数 |
@@ -422,6 +423,8 @@ python3 -m molassembly.cli assembly run --db out/molassembly.db \
 | `--growth-strategy {farthest,first,all}` | 延伸位点策略（`farthest` = 拓扑距离最远 + 确定性 tie-break） |
 | `--torsion-samples N` | 新键轴二面角采样数（0/1 关闭；默认 24） |
 | `--relax` | 评估时做局部 MMFF 松弛 |
+| `--xtb-opt` | 每次 splice 后用 `xtb --opt --gfn 1` 优化，并过滤连接位点二面角超阈值的分支 |
+| `--xtb-bin` / `--xtb-gfn` / `--xtb-dihedral-max` / `--xtb-timeout` | xTB 可执行文件 / GFN 版本（默认 1）/ 二面角阈值（默认 60°）/ 单次超时（默认 600 s） |
 | `--assess-intermediates` | 开启 core 与每层 arm 中间态评估（默认只评估最终产物） |
 | `--quiet` | 不打印进度 |
 
@@ -479,6 +482,26 @@ python3 -m molassembly.cli assembly run --db out/molassembly.db --core-units aut
 > `core extract` 输出的 JSON 与手写 assembly 配置格式一致（`core.units/layers/fragment_ids/core_id`），可直接 `assembly run --config`。无合格候选时命令以清晰报错退出（退出码 1）。详见 [docs/06_csv_pipeline.md](./06_csv_pipeline.md)。
 
 ---
+
+### 5.6 每步拼接后的 xTB 优化与连接位点二面角过滤（可选）
+
+需求：每次组合片段后，用 `xtb --opt --gfn 1` 优化当前分子，检查新键连接位点的二面角；超过阈值（默认 60°）就认为该片段不适合在这个位点，丢弃该分支、继续尝试其他片段。
+
+```bash
+python3 -m molassembly.cli assembly run --db out/m.db \
+  --core-units 20 --core-open-sites 0,1 --fragment-ids 1,2,4,5,6,10,19,29,33,42,43 \
+  --layers 1 --workers 4 --max-products 200 \
+  --xtb-opt --xtb-bin /path/to/xtb --xtb-gfn 1 --xtb-dihedral-max 60
+```
+
+- 实现位置：`assembly._worker_splice_chunk`；每次成功 splice 后调用 `prep.optimize_with_xtb()`，
+  再用 `chem.junction_dihedral()` 计算二面角（环状砌块用两侧环平面法向夹角；非环用绕新键四原子二面角，折叠到 0–90°）。
+- 通过的分支会**采用 xTB 优化后的 3D 坐标**进入下一层；被拒绝的分支不进入状态池。
+- `stats` 新增：`xtb_opt`（通过并优化的 splice 数）、`xtb_rejected`（二面角超阈值）、`xtb_fail`（xTB 运行/几何更新失败）。
+- 两片段 core 的拼接也会执行一次同样的 xTB + 二面角过滤。
+- xTB 是外部程序：启用前必须安装并确认 `xtb --version`；本机目前未安装，因此全部既有 run 都没有真实 xTB。
+- **成本警告**：每个 splice 都启动一次 xTB（GFN1 优化通常 ~0.1–数秒），大库两层组合是数万次 splice，
+  全量会非常慢；建议配合 `--fragment-ids` / `--max-states` / `--max-products` / `--workers` 使用，或先用小规模验证。
 
 ## 6. 产物查询
 

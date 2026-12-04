@@ -100,3 +100,25 @@ def test_site_config_defaults():
     assert site.elements == ("C", "N", "O", "S")
     assert site.min_heavy_degree == 1
     assert site.include_aromatic is True
+
+
+def test_xtb_filter_config_roundtrip():
+    from molassembly.config import XtbFilterConfig
+
+    cfg = assembly_config_from_dict({
+        "xtb_filter": {
+            "enabled": True,
+            "xtb_bin": "/opt/xtb-6.6.1/bin/xtb",
+            "gfn": "1",
+            "max_dihedral_deg": 60.0,
+            "timeout_sec": 120,
+        }
+    })
+    assert isinstance(cfg.xtb_filter, XtbFilterConfig)
+    assert cfg.xtb_filter.enabled is True
+    assert cfg.xtb_filter.xtb_bin.endswith("xtb")
+    assert cfg.xtb_filter.gfn == "1"
+    assert cfg.xtb_filter.max_dihedral_deg == 60.0
+    data = config_to_dict(cfg)
+    assert data["xtb_filter"]["enabled"] is True
+    assert data["xtb_filter"]["gfn"] == "1"

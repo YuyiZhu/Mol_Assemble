@@ -903,6 +903,19 @@ cfg = load_assembly_config("config.json")   # JSON → AssemblyConfig（纯 data
 
 > `remove_h`/`rigid_align` 已从配置中移除：拼接内部固定删除两个位点 H；旋转固定使用 proper rotation（修复原型 `-I` 镜像 bug），不再暴露开关。
 
+#### `XtbFilterConfig`（每步拼接后的 xTB 优化 + 连接位点二面角过滤，可选）
+
+| 字段 | 默认 | 含义 |
+|---|---|---|
+| `enabled` | False | 是否在每次成功 splice 后运行 xTB 优化并做二面角过滤 |
+| `xtb_bin` | `"xtb"` | xTB 可执行文件（PATH/绝对路径） |
+| `gfn` | `"1"` | GFN 版本；用户要求 **GFN1** |
+| `max_dihedral_deg` | 60.0 | 连接位点二面角阈值（度）；超过则丢弃该分支 |
+| `timeout_sec` | 600.0 | 单次 xTB 优化超时 |
+| `require_xtb` | True | 启用时必须存在 xTB；不可用时运行前报错 |
+
+执行链路：`splice_molecules()` 成功后 → `xtb --opt --gfn 1`（外部程序）→ 用优化后几何计算新键两侧的环平面二面角（非环体系退化为绕新键四原子二面角）→ 若 > 阈值则标记该 splice 失败（计入 `stats.xtb_rejected`，不进入状态池），继续尝试其他片段；通过则用优化后 3D 坐标继续下一层。两片段 core 本身也执行一次同样过滤。
+
 #### `AssessConfig`（结构评估，默认值）
 
 | 分组 | 字段与默认 |
@@ -1127,7 +1140,7 @@ xTB 是**外部可选依赖**：`xtb_bin` / `xtb_gfn` / `xtb_extra_args` / `xtb_
 | `examples/fragments.csv` / `fragments_batch2.csv` | ✅ | — | 8 片段示例 CSV（含 name/smiles 列）；batch2 = 1 重复 + 2 新片段，用于演示跨批去重 |
 | `scripts/` | ✅ | — | `make_examples.py`（示例片段生成）、`benchmark.py`（基准；输出 `docs/04_benchmark_data.md`）、`build_report.py`（生成 `docs/molassembly_技术报告.pdf`） |
 
-> 交付前会以最终文件清单校对本表。README「快速开始」中的 `init-db → fragments import/ingest → core extract/assembly run → products list → trace → export` 流程已按当前 CLI 验证（示例片段 CSV/JSON、`layers=1/2`）；一键 `demo`（`--layers 2 --workers 4`）已由项目维护者端到端验证通过（片段→组合→评估→去重→追溯回放→导出）。`benchmark` 正式数据已回填至 `docs/04_benchmark.md`（原始数据 `docs/04_benchmark_data.md/.json`）。当前测试套件 `python3 -m pytest tests/ -q` 全绿：**192 passed**（collect 分项：chem 26、assess 44、db 29、assembly 17、provenance 13、fragments 11、cli 13、config 6、identity 9、original_repo 2、prep 8、pipeline 9、core 5；以实际运行输出为准）。
+> 交付前会以最终文件清单校对本表。README「快速开始」中的 `init-db → fragments import/ingest → core extract/assembly run → products list → trace → export` 流程已按当前 CLI 验证（示例片段 CSV/JSON、`layers=1/2`）；一键 `demo`（`--layers 2 --workers 4`）已由项目维护者端到端验证通过（片段→组合→评估→去重→追溯回放→导出）。`benchmark` 正式数据已回填至 `docs/04_benchmark.md`（原始数据 `docs/04_benchmark_data.md/.json`）。当前测试套件 `python3 -m pytest tests/ -q` 全绿：**196 passed**（collect 分项：chem 27、assess 44、db 29、assembly 19、provenance 13、fragments 11、cli 13、config 7、identity 9、original_repo 2、prep 8、pipeline 9、core 5；以实际运行输出为准）。
 
 ---
 

@@ -336,6 +336,7 @@ python3 -m molassembly.cli fragments validate --db out/molassembly.db --json --s
 | `dedupe_against_db` | 最终产物与 DB 已有分子去重（默认 `true`） |
 | `assess_intermediates` | 默认只评估最终产物；`true` 时 **core 种子 + 每层 arm 中间态**也并行评估并入库（arm 的 status=pass/warn/reject；core 保留 status=core 但写 assessment/scores），`stats.assessed` 计入中间态；CLI：`assembly run --assess-intermediates` |
 | `store_intermediates` | **`layers>0` 时必须为 `true`**（线性链父节点/回放依赖中间态入库；`false` 会抛 ValueError 拒绝运行；`layers=0` 无中间态可存） |
+| `xtb_filter` | 默认关闭；启用时每步 splice 后 `xtb --opt --gfn 1` 优化并用连接位点二面角过滤（默认 60°），超阈值分支丢弃；CLI：`--xtb-opt` 等 |
 | `assess.relax` / `assess.pass_score` 等 | 评估与评分参数（见 [02 §6](docs/02_improvement_plan.md#6-配置参考molassemblyconfigpy已实现)） |
 
 #### 3.5 运行组合
@@ -539,7 +540,8 @@ with Database("demo_output/molassembly.db") as db:
 |---|---|---|
 | `core` | `units`（1–2 片段）、`joins`、`open_sites` | 核心定义；`open_sites` 缺省自动选左右位点 |
 | 组合 | `layers=2`、`fragment_ids=None`、`min_inner_sites=2`、`allow_terminal_monotopic=True`、`growth_site_strategy="farthest"`、`max_products=None`、`max_states_per_layer=None`、`dedupe_against_db=True`、`assess_intermediates=False`、`store_rejected=False`、`store_intermediates=True`（`layers>0` 时必须）、`n_workers=0`、`chunk_size=64`、`run_id=""` | 组合语义/规模/并行/存储 |
-| `splice` | `target_bond_length=1.54`、`bond_type=1`、`sanitize=True`、`torsion_samples=24` | 单步拼接几何；`torsion_samples` 为绕新键轴二面角采样数（0/1 关闭）；删两个位点 H 与 proper rotation 为内部固定行为 |
+| `splice` | `target_bond_length=1.54`（双键默认 1.34）、`bond_type=0`（auto，按位点 H 数）、`sanitize=True`、`torsion_samples=24` | 单步拼接几何；`torsion_samples` 为绕新键轴二面角采样数（0/1 关闭）；删两个位点 H 与 proper rotation 为内部固定行为 |
+| `xtb_filter`（`XtbFilterConfig`） | `enabled=False`、`xtb_bin="xtb"`、`gfn="1"`、`max_dihedral_deg=60`、`timeout_sec=600`、`require_xtb=True` | 每步 splice 后 xTB 优化 + 连接位点二面角过滤（可选，成本高） |
 | `prep`（`PrepConfig`） | `method="auto"`（auto/ff/xtb/none）、`ff="MMFF"`、`seed=0xF00D`、`xtb_bin="xtb"`、`xtb_gfn="2"`、`xtb_extra_args=()`、`xtb_timeout_sec=900`、`require_xtb=False`、`n_workers=0` | 片段 3D 获取/两阶段优化：ETKDG→力场→xTB（可选 GFN2）；auto 在 xTB 不可用时回退力场 |
 | `ingest`（`IngestConfig`） | `smiles_col="smiles"`、`name_col="name"`、`id_col=""`、`limit=None`、`dry_run=False`、`overwrite=False`、`report_json=""`、`prep=PrepConfig()` | CSV 片段增量导入流水线（状态机/去重/3D 获取）；由 `fragments ingest` 使用 |
 | `site`（`SiteConfig`） | 通用默认 `elements=("C","N","O","S")`、`include_methyl=True`；**CSV 流水线/`fragments build` 的默认 UI 为仅 C + 排除甲基**，新键键级由两位点 H 数自动决定（见下方"化学规则"） | **仅构建 `FragmentLibrary`/片段入库时使用；不在 assembly JSON 中**（旧 JSON `site` 段静默忽略）；片段 3D 生成 seed 属 `FragmentLibrary(seed=...)` |
@@ -589,7 +591,7 @@ python3 -m pytest tests/test_core.py -q
 python3 -m pytest tests/test_cli.py -q
 ```
 
-当前测试套件共 **192 个测试全部通过**（`python3 -m pytest tests/ -q`；collect 分项：chem 26 / assess 44 / db 29 / assembly 17 / provenance 13 / fragments 11 / cli 13 / config 6 / identity 9 / original_repo 2 / prep 8 / pipeline 9 / core 5）。约定：测试离线、快速（单文件 < 30 s）、使用 `tmp_path`、不写项目目录外文件。
+当前测试套件共 **196 个测试全部通过**（`python3 -m pytest tests/ -q`；collect 分项：chem 27 / assess 44 / db 29 / assembly 19 / provenance 13 / fragments 11 / cli 13 / config 7 / identity 9 / original_repo 2 / prep 8 / pipeline 9 / core 5）。约定：测试离线、快速（单文件 < 30 s）、使用 `tmp_path`、不写项目目录外文件。
 
 **性能基准**（方法学与指标定义见 [docs/04_benchmark.md](docs/04_benchmark.md)；原始数据待 `docs/04_benchmark_data.md`）：
 
@@ -609,9 +611,11 @@ python3 scripts/benchmark.py --out docs/04_benchmark_data.md
 
 **已实现并经过集成验证（以代码为准）**：数据模型/配置（`models.py`/`config.py`）、单步拼接与位点识别（`chem.py`）、片段库（`fragments.py`）、**CSV 片段提供流水线（`pipeline.py` 状态机 + `prep.py` 两阶段 3D + `core.py` 核心自动提取）**、多套唯一标识/多语义去重键（`identity.py`）、结构评估（`assess.py`）、SQLite 数据层（`db.py`，schema v2 + `existing_smiles` 兜底去重 + `fragment_ingest_rows`）、逐层并行组合（`assembly.py`，支持 `--core-units auto`）、溯源/回放/导出（`provenance.py`）、命令行（`cli.py` + `__main__.py`，新增 `identify`/`fragments ingest/ingest-log/export/validate`/`core suggest/extract`）、示例片段与配置生成（`examples.py` + `scripts/make_examples.py`）。
 
-本轮要点：**身份计算剔除 3D 构象/atom map**（InChI 不再因构象差异产生不同 key）；InChI 失败时最终产物跨 run 去重使用 canonical SMILES 兜底；**原仓库清理**：预组合产物与原型源码均已删除、不再随项目分发，仅保留两个输入片段于 `examples/original_repo/`（见「已知限制」）；**CSV 片段提供流水线**：增量导入状态机 + 片段级 InChIKey 去重 + ETKDG/力场/xTB 两阶段 3D（xTB 可选、auto 回退）+ `core suggest/extract` 自动核心 + `assembly run --core-units auto`；**回放校验**模拟 arm molblock 跨进程序列化边界（修复新手性中心回放误报 InChIKey mismatch）；**中间态评估**新增 `assembly run --assess-intermediates`（core + arm 一起评估）；`python3 -m molassembly.cli demo --workdir /tmp/demo_test --layers 2 --workers 4 --force` 已由项目维护者端到端验证通过（片段→组合→评估→去重→查询→追溯回放→导出，4568 拼接/2078 产物/570 arm）；`python3 -m pip wheel --no-deps .` 可构建 `molassembly-0.2.0` wheel，安装后 `molassembly --help` 可用；`python3 -m pytest tests/ -q` 当前 **192 passed**。
+本轮要点：**身份计算剔除 3D 构象/atom map**（InChI 不再因构象差异产生不同 key）；InChI 失败时最终产物跨 run 去重使用 canonical SMILES 兜底；**原仓库清理**：预组合产物与原型源码均已删除、不再随项目分发，仅保留两个输入片段于 `examples/original_repo/`（见「已知限制」）；**CSV 片段提供流水线**：增量导入状态机 + 片段级 InChIKey 去重 + ETKDG/力场/xTB 两阶段 3D（xTB 可选、auto 回退）+ `core suggest/extract` 自动核心 + `assembly run --core-units auto`；**回放校验**模拟 arm molblock 跨进程序列化边界（修复新手性中心回放误报 InChIKey mismatch）；**中间态评估**新增 `assembly run --assess-intermediates`（core + arm 一起评估）；`python3 -m molassembly.cli demo --workdir /tmp/demo_test --layers 2 --workers 4 --force` 已由项目维护者端到端验证通过（片段→组合→评估→去重→查询→追溯回放→导出，4568 拼接/2078 产物/570 arm）；`python3 -m pip wheel --no-deps .` 可构建 `molassembly-0.2.0` wheel，安装后 `molassembly --help` 可用；`python3 -m pytest tests/ -q` 当前 **196 passed**。
 
-**当前偶联化学规则（v0.2.3）**：结合位点仅允许**碳原子**、**甲基（CH3）不作为位点**；新键键级由两位点 H 数决定：**1H+1H → 单键，2H+2H → 双键，1H+2H（或其它不匹配）不成键**；**2H+2H 还要求两位点碳均为饱和 C（成键前不含双键/芳香键）**，不饱和 2H 碳（如 =CH2）不再作为有效位点；非碳/甲基位点直接拒绝。**每个新键独立判定：core/中间体的左、右两侧可以一侧单键、另一侧双键**（例如左侧 1H 端基成单键、右侧 2H 端基成双键），不要求整个分子所有新键同型。`fragments ingest`/`fragments build` 默认 `--site-elements C` 且排除甲基；`assembly` 自动按 H 数决定键级（`--core-open-sites` 可指定核心左右臂开放位点）。
+**当前偶联化学规则（v0.2.3）**：结合位点仅允许**碳原子**、**甲基（CH3）不作为位点**；新键键级由两位点 H 数决定：**1H+1H → 单键，2H+2H → 双键，1H+2H（或其它不匹配）不成键**；**2H+2H 还要求两位点碳均为饱和 C（成键前不含双键/芳香键）**，不饱和 2H 碳（如 =CH2）不再作为有效位点；非碳/甲基位点直接拒绝。**每个新键独立判定：core/中间体的左、右两侧可以一侧单键、另一侧双键**（例如左侧 1H 端基成单键、右侧 2H 端基成双键），不要求整个分子所有新键同型。
+
+**可选：每步拼接后 xTB 优化 + 连接位点二面角过滤**（`assembly run --xtb-opt`，GFN1，默认阈值 60°）：每次 splice 后运行 `xtb --opt --gfn 1`，计算新键连接位点二面角，超过阈值则丢弃该分支继续尝试其他片段；代价很高，适合小规模/重点分支。`fragments ingest`/`fragments build` 默认 `--site-elements C` 且排除甲基；`assembly` 自动按 H 数决定键级（`--core-open-sites` 可指定核心左右臂开放位点）。
 
 **已知限制**：
 

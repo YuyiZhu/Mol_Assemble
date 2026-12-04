@@ -632,6 +632,89 @@ def _junction_angles(mol: Chem.Mol, parent_atom: int, fragment_atom: int) -> tup
     return parent_angle, fragment_angle
 
 
+def _plane_normal(coords: np.ndarray) -> np.ndarray | None:
+    """点集最佳拟合平面的单位法向量（SVD；点数<3 或退化返回 None）。"""
+    pts = np.asarray(coords, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[0] < 3:
+        return None
+    centroid = pts.mean(axis=0)
+    try:
+        _, singular, vh = np.linalg.svd(pts - centroid)
+    except np.linalg.LinAlgError:  # pragma: no cover
+        return None
+    if len(singular) < 3 or float(singular[-1]) <= 1e-12:
+        return None
+    normal = vh[-1]
+    norm = float(np.linalg.norm(normal))
+    return normal / norm if norm > 1e-9 else None
+
+
+def junction_dihedral(
+    mol: Chem.Mol,
+    parent_atom: int,
+    fragment_atom: int,
+) -> tuple[float | None, str]:
+    """新键连接位点的二面角（0–90°）及定义。
+
+    优先使用"两侧环平面法向夹角"（与结构评估中的 junction_dihedral 同口径，
+    适用于芳香/环状砌块）；若任一侧不在环上，则退化为绕新键的四原子二面角
+    （取两侧各一个重原子邻居，折叠到 0–90°）。无法计算时返回 ``(None, "unavailable")``。
+    """
+    try:
+        ring_info = mol.GetRingInfo()
+        rings = [list(map(int, ring)) for ring in ring_info.AtomRings()]
+
+        def largest_ring(atom_idx: int) -> list[int] | None:
+            candidates = [ring for ring in rings if int(atom_idx) in ring]
+            if not candidates:
+                return None
+            candidates.sort(key=lambda ring: (-len(ring), sorted(ring)))
+            return candidates[0]
+
+        left_ring = largest_ring(int(parent_atom))
+        right_ring = largest_ring(int(fragment_atom))
+        if left_ring is not None and right_ring is not None:
+            if set(left_ring) == set(right_ring):
+                return 0.0, "ring_plane"
+            conf = mol.GetConformer()
+            left_pts = np.asarray([list(conf.GetAtomPosition(i)) for i in sorted(left_ring)], dtype=np.float64)
+            right_pts = np.asarray([list(conf.GetAtomPosition(i)) for i in sorted(right_ring)], dtype=np.float64)
+            n_left = _plane_normal(left_pts)
+            n_right = _plane_normal(right_pts)
+            if n_left is not None and n_right is not None:
+                cosine = max(-1.0, min(1.0, abs(float(np.dot(n_left, n_right)))))
+                return float(math.degrees(math.acos(cosine))), "ring_plane"
+    except Exception:  # noqa: BLE001 - 几何不完整时退化为 torsion
+        pass
+
+    try:
+        conf = mol.GetConformer()
+
+        def heavy_neighbor(atom_idx: int, exclude: int) -> int | None:
+            candidates = [
+                nb.GetIdx()
+                for nb in mol.GetAtomWithIdx(int(atom_idx)).GetNeighbors()
+                if nb.GetAtomicNum() > 1 and nb.GetIdx() != int(exclude)
+            ]
+            return min(candidates) if candidates else None
+
+        a = heavy_neighbor(int(parent_atom), int(fragment_atom))
+        b = heavy_neighbor(int(fragment_atom), int(parent_atom))
+        if a is not None and b is not None:
+            deg = float(
+                rdMolTransforms.GetDihedralDeg(
+                    conf, int(a), int(parent_atom), int(fragment_atom), int(b)
+                )
+            )
+            deg = abs(deg)
+            if deg > 90.0:
+                deg = 180.0 - deg
+            return float(deg), "torsion"
+    except Exception:  # noqa: BLE001
+        pass
+    return None, "unavailable"
+
+
 def _site_hydrogen_indices(mol: Chem.Mol, atom_idx: int) -> list[int]:
     """位点原子上的显式 H 邻居索引。"""
     atom = mol.GetAtomWithIdx(int(atom_idx))

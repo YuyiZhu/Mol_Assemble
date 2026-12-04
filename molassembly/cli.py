@@ -619,6 +619,16 @@ def _config_from_args(args: argparse.Namespace, library: FragmentLibrary) -> Ass
         config.assess.relax = True
     if getattr(args, "assess_intermediates", False):
         config.assess_intermediates = True
+    if getattr(args, "xtb_opt", False):
+        config.xtb_filter.enabled = True
+    if getattr(args, "xtb_bin", None):
+        config.xtb_filter.xtb_bin = str(args.xtb_bin)
+    if getattr(args, "xtb_gfn", None) is not None:
+        config.xtb_filter.gfn = str(args.xtb_gfn)
+    if getattr(args, "xtb_dihedral_max", None) is not None:
+        config.xtb_filter.max_dihedral_deg = float(args.xtb_dihedral_max)
+    if getattr(args, "xtb_timeout", None) is not None:
+        config.xtb_filter.timeout_sec = float(args.xtb_timeout)
     if args.growth_strategy:
         config.growth_site_strategy = args.growth_strategy
     if args.torsion_samples is not None:
@@ -1233,6 +1243,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--relax", action="store_true", help="评估时做局部 MMFF 松弛")
     p_run.add_argument("--assess-intermediates", action="store_true",
                        help="评估 core 与每层 arm 中间态（默认只评估最终产物）")
+    p_run.add_argument("--xtb-opt", action="store_true",
+                       help="每次 splice 后用 xTB --opt --gfn 1 优化，并过滤连接位点二面角超阈值的分支")
+    p_run.add_argument("--xtb-bin", default=None, help="xTB 可执行文件（--xtb-opt 时使用，默认 xtb）")
+    p_run.add_argument("--xtb-gfn", default=None, help="xTB GFN 版本（默认 1）")
+    p_run.add_argument("--xtb-dihedral-max", type=float, default=None,
+                       help="连接位点二面角阈值（度，默认 60）")
+    p_run.add_argument("--xtb-timeout", type=float, default=None,
+                       help="每次 xTB 优化超时秒数（默认 600）")
     p_run.add_argument("--quiet", action="store_true", help="不打印进度")
     p_run.set_defaults(func=cmd_assembly_run)
 
