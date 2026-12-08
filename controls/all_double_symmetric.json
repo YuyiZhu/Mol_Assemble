@@ -1,5 +1,5 @@
 {
-  "description": "core=38 + 片段5、layers=2 的全双键 C2 对称产物（目标 C64H34N10O10）",
+  "description": "core=38 + 片段5、layers=2 的全双键 C2 对称产物（目标 C64H34N10O10）；只写数据库",
   "source_db": "runs/frag_20261202_ethyl_rule/frag.db",
   "db": "runs/control_all_double/all_double.db",
   "clean": true,
@@ -12,10 +12,5 @@
     "n_workers": 1,
     "max_products": 100,
     "dedupe_against_db": false
-  },
-  "output": {
-    "sdf": "runs/control_all_double/all_double_products.sdf",
-    "csv": "runs/control_all_double/all_double_products.csv",
-    "png": "runs/control_all_double/all_double_gallery.png"
   }
 }

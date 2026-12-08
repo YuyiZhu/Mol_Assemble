@@ -1,0 +1,16 @@
+{
+  "description": "全部 53 个片段参与、core=38、普通组合、layers=1；只写数据库（不导出文件）",
+  "source_db": "runs/frag_20261202_ethyl_rule/frag.db",
+  "db": "runs/control_all_fragments/all_fragments_l1.db",
+  "clean": true,
+  "fragments": "all",
+  "assembly": {
+    "core": {"core_id": "core-38", "units": ["38"], "open_sites": [0, 1]},
+    "layers": 1,
+    "symmetric": false,
+    "n_workers": 8,
+    "max_states_per_layer": 500,
+    "max_products": 2000,
+    "dedupe_against_db": false
+  }
+}

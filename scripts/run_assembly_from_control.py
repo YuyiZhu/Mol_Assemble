@@ -118,9 +118,18 @@ def main() -> int:
         cfg.run_id = str(control["run_id"])
 
     # 自动收集需要导入的片段：fragments + core.units + fragment_ids
-    needed = set(str(x) for x in (control.get("fragments") or []))
+    # fragments 可用 "all" / "*" 表示导入 source_db 的全部片段
+    frag_spec = control.get("fragments")
+    src = Database(source_db, create=False)
+    if frag_spec in ("all", "*"):
+        needed = {f.fragment_id for f in src.list_fragments(limit=None)}
+    elif frag_spec is None:
+        needed = set()
+    else:
+        needed = {str(x) for x in frag_spec}
     needed.update(str(x) for x in (cfg.core.units or []))
     needed.update(str(x) for x in (cfg.fragment_ids or []))
+    src.close()
 
     src = Database(source_db, create=False)
     dst = Database(target_db_path)
