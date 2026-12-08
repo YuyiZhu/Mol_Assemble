@@ -343,7 +343,7 @@ def render_tree(records: list[dict[str, Any]], max_children: int = 200) -> str:
 # --------------------------------------------------------------------------- #
 FOLDER_PURPOSE: list[tuple[str, str, str]] = [
     ("molassembly/", "核心 Python 包", "数据模型、拼接几何、片段库、结构评估、SQLite 数据层、并行组合引擎、溯源与 CLI；唯一需要参与构建/安装的代码目录"),
-    ("tests/", "pytest 测试", "196 个测试：单元/集成测试 + CSV 流水线 + 核心自动提取 + 碳位点/H 数键级规则 + 混合单/双键 + 中间态评估 + xTB 拼接过滤 + CLI 端到端；离线、使用 tmp_path"),
+    ("tests/", "pytest 测试", "200 个测试：单元/集成测试 + CSV 流水线 + 核心自动提取 + 碳位点/H 数键级规则 + 乙基过滤 + 混合单/双键 + 对称组合 + 中间态评估 + xTB 拼接过滤 + CLI 端到端；离线、使用 tmp_path"),
     ("scripts/", "可执行脚本（不随包安装）", "示例片段生成（make_examples）、性能基准（benchmark）、本报告生成（build_report）"),
     ("examples/", "示例数据", "10 个示例片段的 JSON/3D .mol、单/双片段核心组装配置；demo 与文档命令直接使用"),
     ("examples/fragments/", "示例片段 3D 结构", "10 个 V2000 molblock 文件，文件名 = fragment_id.mol"),
@@ -369,6 +369,7 @@ FILE_PURPOSE: dict[str, str] = {
     "molassembly/prep.py": "片段 3D 获取与两阶段优化：ETKDG 嵌入 -> 力场(MMFF94/UFF) -> 可选 xTB GFN2 半经验优化；外部 xtb 适配器、能量/版本元数据、失败回退",
     "molassembly/pipeline.py": "CSV 片段提供流水线（状态机）：接收/校验/InChIKey 去重/3D 优化/入库；逐行状态持久化到 fragment_ingest_rows，支持增量批次、dry-run、overwrite",
     "molassembly/core.py": "从片段库自动提取组合核心（无可用户 core CSV）：>=2 个 X-H 位点硬条件 + 多策略排序/打分，输出 assembly 配置",
+    "molassembly/symmetric.py": "对称组合模式：core 对称位点 + 两臂相同 fragment 的对称位点逐层生长，只枚举 C2 对称产物",
     "molassembly/identity.py": "多语义分子唯一标识：InChI/InChIKey/canonical SMILES/去立体/去同位素/互变异构/RDKit MolHash/分子式；dedupe_key、identity_keys、same_molecule",
     "molassembly/assess.py": "结构评估：化学有效性硬失败、位阻(vdW 接触比)、平面性(芳环平面/junction 二面角)、可合成性(SA_Score/PAINS/Brenk)、四维评分与可选 MMFF 局部松弛",
     "molassembly/db.py": "SQLite 数据层：runs/fragments/products 三表、WAL、CRUD、批量插入、InChIKey 部分唯一索引去重、SMILES 兜底查重、lineage、stats、事务",
@@ -437,6 +438,7 @@ MODULES: list[tuple[str, str]] = [
     ("prep", "片段 3D 获取与力场/xTB 优化"),
     ("pipeline", "CSV 片段导入状态机"),
     ("core", "核心自动提取"),
+    ("symmetric", "对称组合模式"),
     ("assess", "结构评估"),
     ("db", "SQLite 数据层"),
     ("assembly", "逐层并行组合引擎"),

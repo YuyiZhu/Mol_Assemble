@@ -194,6 +194,7 @@ python3 -m molassembly.cli fragments validate --db out/molassembly.db --json --s
 
 1. **仅碳原子**可作 X–H 结合位点；N–H/O–H/S–H 等不计入；
 2. **甲基（CH3）不作为位点**（`fragments ingest`/`fragments build` 默认排除）；
+2c. **乙基上的 CH2（R–CH2–CH3）不作为位点**（`chem.is_ethyl_ch2`，site 识别与 splice 双重拒绝）；
 3. 新键键级由两个位点的**显式 H 数**自动决定：
    - 两个位点都是 **1H** → **单键**；
    - 两个位点都是 **2H** → **双键**（额外要求两个位点碳均为**饱和 C**：成键前只连单键；=CH2 等不饱和 2H 碳不作为位点）；
@@ -377,6 +378,7 @@ python3 -m molassembly.cli assembly run --db out/molassembly.db --config example
 | `n_workers` / `chunk_size` | 进程数（0=自动）/ 并行 chunk 大小 |
 | `dedupe_against_db` | 最终产物与 DB 去重（默认 true） |
 | `assess_intermediates` | 默认只评估最终产物；true 时 **core + arm** 也并行评估并入库（arm status=pass/warn/reject；core 保留 core 状态但写 assessment），`stats.assessed` 计入中间态；CLI：`--assess-intermediates` |
+| `symmetric` | 默认 false；true 时只枚举 C2 对称产物（CORE 对称位点 + 两臂相同 fragment/对称位点） |
 | `xtb_filter` | 默认关闭；启用时每步 splice 后 `xtb --opt --gfn 1` 优化，并用连接位点二面角过滤（默认 60°）；字段 `enabled/xtb_bin/gfn/max_dihedral_deg/timeout_sec/require_xtb` |
 | `store_intermediates` | **`layers>0` 时必须为 true**（线性链父节点/回放依赖中间态入库；false 会被拒绝运行；`layers=0` 无中间态可存） |
 | `store_rejected` | 是否把 reject 产物也入库（默认 false，作用于最终产物） |
@@ -423,6 +425,7 @@ python3 -m molassembly.cli assembly run --db out/molassembly.db \
 | `--growth-strategy {farthest,first,all}` | 延伸位点策略（`farthest` = 拓扑距离最远 + 确定性 tie-break） |
 | `--torsion-samples N` | 新键轴二面角采样数（0/1 关闭；默认 24） |
 | `--relax` | 评估时做局部 MMFF 松弛 |
+| `--symmetric` | 对称组合：CORE 对称位点 + 两臂相同 fragment 的对称位点逐层生长 |
 | `--xtb-opt` | 每次 splice 后用 `xtb --opt --gfn 1` 优化，并过滤连接位点二面角超阈值的分支 |
 | `--xtb-bin` / `--xtb-gfn` / `--xtb-dihedral-max` / `--xtb-timeout` | xTB 可执行文件 / GFN 版本（默认 1）/ 二面角阈值（默认 60°）/ 单次超时（默认 600 s） |
 | `--assess-intermediates` | 开启 core 与每层 arm 中间态评估（默认只评估最终产物） |
@@ -502,6 +505,25 @@ python3 -m molassembly.cli assembly run --db out/m.db \
 - xTB 是外部程序：启用前必须安装并确认 `xtb --version`；本机目前未安装，因此全部既有 run 都没有真实 xTB。
 - **成本警告**：每个 splice 都启动一次 xTB（GFN1 优化通常 ~0.1–数秒），大库两层组合是数万次 splice，
   全量会非常慢；建议配合 `--fragment-ids` / `--max-states` / `--max-products` / `--workers` 使用，或先用小规模验证。
+
+### 5.7 对称组合模式（`--symmetric`）
+
+用户设定：CORE（1 个或 2 个片段）取有对称性的；两条臂用**相同 fragment**，
+从 CORE 的两个对称位点接入；下一层再从上一层 fragment 的对称位点继续。
+
+```bash
+# CORE 片段 38 有两个对称 2H 位点；片段 10/19 也有对称位点对
+python3 -m molassembly.cli assembly run --db runs/symmetric_demo/sym2.db \
+  --core-units 38 --fragment-ids 10,19 --layers 1 --symmetric --workers 4
+```
+
+- CORE：单片段需有 2 个 symmetry_rank 相同的位点；两片段 core 要求两个单元是**同一个 fragment**，
+  且两个开放位点对称（可用 `core.open_sites` 指定，否则从 build_core 可用位点搜索对称对）。
+- 生长：每层选 1 个 fragment；左右臂分别使用该 fragment 的两个对称 attach 位点；非末端层再取两个对称
+  growth 位点；只产生 C2 对称产物。
+- 与普通模式同样写 core/arm/product 节点与逐原子来源；`trace --verify` 可回放（实测 core=38 + 片段 10/19 的 2 个产物校验通过）。
+- `max_states_per_layer` 限制计划数，`max_products` 限制产物数。
+- 当前**不支持与 `xtb_filter` 同时启用**（会明确报错）；如需组合，可两阶段执行或后续扩展。
 
 ## 6. 产物查询
 

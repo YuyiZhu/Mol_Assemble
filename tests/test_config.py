@@ -122,3 +122,11 @@ def test_xtb_filter_config_roundtrip():
     data = config_to_dict(cfg)
     assert data["xtb_filter"]["enabled"] is True
     assert data["xtb_filter"]["gfn"] == "1"
+
+
+def test_symmetric_config_roundtrip():
+    cfg = assembly_config_from_dict({"symmetric": True, "layers": 2})
+    assert cfg.symmetric is True
+    data = config_to_dict(cfg)
+    assert data["symmetric"] is True
+    assert assembly_config_from_dict(data).symmetric is True

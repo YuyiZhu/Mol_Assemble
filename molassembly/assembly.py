@@ -734,6 +734,10 @@ def run_assembly(
     progress: Callable[[dict], None] | None = None,
 ) -> AssemblyRunResult:
     """执行一次完整组合，返回运行统计。"""
+    if config.symmetric:
+        from .symmetric import run_symmetric_assembly
+
+        return run_symmetric_assembly(db, library, config, progress=progress)
     started = time.time()
     result = AssemblyRunResult()
     stats: dict = {

@@ -404,15 +404,16 @@ def test_double_bond_rule_assembly(tmp_path):
     from molassembly.config import SiteConfig
 
     lib = FragmentLibrary(site_config=SiteConfig(elements=("C",), include_methyl=False))
-    butane = lib.add_from_smiles("butane", "CCCC")
-    assert len(butane.sites) == 2 and all(site.h_count == 2 for site in butane.sites)
+    # 环己烷的 CH2 不在乙基上，作为 2H 双键位点测试材料
+    cyclo = lib.add_from_smiles("cyclohexane", "C1CCCCC1")
+    assert len(cyclo.sites) >= 2 and all(site.h_count == 2 for site in cyclo.sites)
     db = Database(tmp_path / "double.db")
     try:
-        db.upsert_fragment(butane)
+        db.upsert_fragment(cyclo)
         cfg = AssemblyConfig(
-            core=CoreSpec(core_id="c4", units=[butane.fragment_id]),
+            core=CoreSpec(core_id="c6", units=[cyclo.fragment_id]),
             layers=1,
-            fragment_ids=[butane.fragment_id],
+            fragment_ids=[cyclo.fragment_id],
             n_workers=1,
             chunk_size=16,
         )
@@ -421,7 +422,7 @@ def test_double_bond_rule_assembly(tmp_path):
         products = db.list_products(kind="product", limit=None)
         assert products
         assert all(product.bond_type == 2 for product in products)
-        assert any(product.formula == "C12H22" for product in products)
+        assert any(product.formula == "C18H28" for product in products)
     finally:
         db.close()
 
@@ -538,5 +539,77 @@ def test_xtb_filter_requires_available_binary(small_lib, tmp_path):
         result = run_assembly(db, small_lib, cfg)
         assert not result.ok
         assert "xTB" in result.error
+    finally:
+        db.close()
+
+
+def test_symmetric_assembly_basic_and_provenance(small_lib, tmp_path):
+    """对称模式：core 对称位点 + 两臂相同 fragment 的对称位点。"""
+    bz = next(f for f in small_lib if f.name == "苯")
+    db = Database(tmp_path / "sym.db")
+    try:
+        db.upsert_fragment(bz)
+        cfg = AssemblyConfig(
+            core=CoreSpec(core_id="bz", units=[bz.fragment_id]),
+            layers=1,
+            fragment_ids=[bz.fragment_id],
+            n_workers=1,
+            symmetric=True,
+        )
+        result = run_assembly(db, small_lib, cfg)
+        assert result.ok, result.error
+        assert result.stats["symmetric"] is True
+        products = db.list_products(kind="product", limit=None)
+        assert products
+        for product in products:
+            report = provenance.verify_provenance(db, small_lib, product.product_id)
+            assert report["ok"], report["errors"]
+    finally:
+        db.close()
+
+
+def test_symmetric_assembly_rejects_asymmetric_core(tmp_path):
+    """对称模式要求 core 有两个对称等价位点。"""
+    from molassembly.config import SiteConfig
+
+    lib = FragmentLibrary(site_config=SiteConfig(elements=("C",), include_methyl=False))
+    mono = lib.add_from_smiles("mono", "CCN1C(=O)CSC1=S")  # 只有 1 个可用碳位点
+    db = Database(tmp_path / "sym_bad.db")
+    try:
+        db.upsert_fragment(mono)
+        cfg = AssemblyConfig(
+            core=CoreSpec(core_id="mono", units=[mono.fragment_id]),
+            layers=1,
+            fragment_ids=[mono.fragment_id],
+            n_workers=1,
+            symmetric=True,
+        )
+        result = run_assembly(db, lib, cfg)
+        assert not result.ok
+        assert "对称" in result.error
+    finally:
+        db.close()
+
+
+def test_symmetric_two_unit_core(small_lib, tmp_path):
+    """对称模式支持两个相同 fragment 组成的对称 core。"""
+    bz = next(f for f in small_lib if f.name == "苯")
+    db = Database(tmp_path / "sym_dual.db")
+    try:
+        db.upsert_fragment(bz)
+        cfg = AssemblyConfig(
+            core=CoreSpec(
+                core_id="dual", units=[bz.fragment_id, bz.fragment_id], joins=[(0, 0)]
+            ),
+            layers=1,
+            fragment_ids=[bz.fragment_id],
+            n_workers=1,
+            symmetric=True,
+        )
+        result = run_assembly(db, small_lib, cfg)
+        assert result.ok, result.error
+        products = db.list_products(kind="product", limit=None)
+        assert products
+        assert provenance.verify_provenance(db, small_lib, products[0].product_id)["ok"]
     finally:
         db.close()

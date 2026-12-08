@@ -59,6 +59,7 @@ class CoreBuildResult:
     mol: Chem.Mol | None = None
     atom_sources: list[AtomSource] = field(default_factory=list)
     open_sites: list[OpenSite] = field(default_factory=list)
+    available_sites: list[SiteSpec] = field(default_factory=list)
     seed_json: str = ""
     seed_fragment_ids: list[str] = field(default_factory=list)
     smiles: str = ""
@@ -161,6 +162,7 @@ def build_core(
             junction = splice.junction
             joins = [(ia, ib)]
 
+        result.available_sites = list(sites)
         chosen = chem.choose_core_open_sites(mol, sites, indices=core.open_sites)
         open_sites = [
             OpenSite(atom_idx=s.atom_idx, h_idx=s.h_idx, side=side)

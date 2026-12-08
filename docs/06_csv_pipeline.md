@@ -72,7 +72,7 @@ python3 -m molassembly.cli fragments ingest-log --db out/m.db --run-id ingest-20
 
 导入与组合默认应用当前化学规则：
 
-- **只保留碳位点**、**排除甲基（CH3）**（`fragments ingest` 默认 `--site-elements C`、不加 `--include-methyl-sites`）；
+- **只保留碳位点**、**排除甲基（CH3）**（`fragments ingest` 默认 `--site-elements C`、不加 `--include-methyl-sites`）；**乙基上的 CH2（R–CH2–CH3）也不作为位点**；
 - 新键键级由两个位点的显式 H 数自动决定：**1H+1H → 单键；2H+2H → 双键；1H+2H（或其它）→ 不成键**；**2H+2H 要求两位点碳均为饱和 C（成键前无双键/芳香键），=CH2 等不饱和 2H 碳不作为位点**；
 - 非碳位点、甲基位点、混合 H 数组合在 `splice_molecules` 中直接拒绝（计入 `splice_fail`）；注意"混合不成键"只约束**同一个新键**的两个位点——core/中间体左右两侧是独立新键，可以一侧单键另一侧双键；
 - `SiteSpec.h_count` 记录位点 H 数；`--core-open-sites` 可指定核心的左右臂开放位点；

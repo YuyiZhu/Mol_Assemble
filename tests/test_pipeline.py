@@ -177,11 +177,9 @@ def test_ingest_defaults_carbon_only_and_no_methyl(tmp_path, db):
     assert report.added == 3
     by_name = {frag.name: frag for frag in db.list_fragments(limit=None)}
     ethanol = by_name["乙醇"]
-    assert all(site.element == "C" for site in ethanol.sites)
-    assert len(ethanol.sites) == 1  # CH3 排除、O–H 排除，只剩 CH2(2H)
-    assert ethanol.sites[0].h_count == 2
+    # 乙醇的 CH2 是乙基上的 2H 碳：排除甲基、O–H 后已无可用位点
+    assert ethanol.sites == []
     ethylamine = by_name["乙胺"]
-    assert all(site.element == "C" for site in ethylamine.sites)
-    assert all(site.h_count in (1, 2) for site in ethylamine.sites)
+    assert ethylamine.sites == []
     benzene = by_name["苯"]
     assert len(benzene.sites) == 6 and all(site.h_count == 1 for site in benzene.sites)

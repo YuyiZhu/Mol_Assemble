@@ -885,12 +885,19 @@ cfg = load_assembly_config("config.json")   # JSON → AssemblyConfig（纯 data
 **当前化学规则（v0.2.3，用户设定）**
 
 - 结合位点**只允许碳原子**；甲基（CH3，heavy_degree=1 且 3H）**不作为位点**；
+- **乙基上的 CH2（R–CH2–CH3）不作为位点**（site 识别与 splice 双重拒绝）；
 - 新键键级自动决定：**1H+1H → 单键；2H+2H → 双键；1H+2H（或其它 H 数组合）→ 不成键**；
 - **2H+2H 双键额外要求两个位点碳均为饱和 C**（成键前无 C=C/芳香键）；不饱和 2H 碳（=CH2 等）不作为位点，`find_coupling_sites` 直接跳过；
 - **每个新键独立判定**：core/中间体的左右两侧可分别单键/双键（一侧 1H、另一侧 2H 也合法），不要求两侧键级一致；
 - 非碳位点、甲基位点、混合 H 数组合在 `chem.resolve_bond_order` / `splice_molecules` 中拒绝并计入 `splice_fail`；
 - `SiteSpec.h_count` 记录位点原子显式 H 数；
 - CSV ingest / `fragments build` 默认 `SiteConfig(elements=("C",), include_methyl=False)`；可通过 CLI 覆盖。
+
+#### 对称组合模式配置
+
+`AssemblyConfig.symmetric: bool = False`。为 true 时走 `molassembly/symmetric.py`：CORE 必须有两个对称开放位点
+（单片段取 symmetry_rank 相同的位点；两片段要求两个单元为同一 fragment 且开放位点对称），每层左右臂使用同一
+fragment 的两个对称 attach 位点，非末端层再取对称 growth 位点，只枚举 C2 对称产物。当前不能与 `xtb_filter` 同时启用。
 
 #### `SpliceConfig`（单步拼接几何）
 
@@ -1140,7 +1147,7 @@ xTB 是**外部可选依赖**：`xtb_bin` / `xtb_gfn` / `xtb_extra_args` / `xtb_
 | `examples/fragments.csv` / `fragments_batch2.csv` | ✅ | — | 8 片段示例 CSV（含 name/smiles 列）；batch2 = 1 重复 + 2 新片段，用于演示跨批去重 |
 | `scripts/` | ✅ | — | `make_examples.py`（示例片段生成）、`benchmark.py`（基准；输出 `docs/04_benchmark_data.md`）、`build_report.py`（生成 `docs/molassembly_技术报告.pdf`） |
 
-> 交付前会以最终文件清单校对本表。README「快速开始」中的 `init-db → fragments import/ingest → core extract/assembly run → products list → trace → export` 流程已按当前 CLI 验证（示例片段 CSV/JSON、`layers=1/2`）；一键 `demo`（`--layers 2 --workers 4`）已由项目维护者端到端验证通过（片段→组合→评估→去重→追溯回放→导出）。`benchmark` 正式数据已回填至 `docs/04_benchmark.md`（原始数据 `docs/04_benchmark_data.md/.json`）。当前测试套件 `python3 -m pytest tests/ -q` 全绿：**196 passed**（collect 分项：chem 27、assess 44、db 29、assembly 19、provenance 13、fragments 11、cli 13、config 7、identity 9、original_repo 2、prep 8、pipeline 9、core 5；以实际运行输出为准）。
+> 交付前会以最终文件清单校对本表。README「快速开始」中的 `init-db → fragments import/ingest → core extract/assembly run → products list → trace → export` 流程已按当前 CLI 验证（示例片段 CSV/JSON、`layers=1/2`）；一键 `demo`（`--layers 2 --workers 4`）已由项目维护者端到端验证通过（片段→组合→评估→去重→追溯回放→导出）。`benchmark` 正式数据已回填至 `docs/04_benchmark.md`（原始数据 `docs/04_benchmark_data.md/.json`）。当前测试套件 `python3 -m pytest tests/ -q` 全绿：**200 passed**（collect 分项：chem 27、assess 44、db 29、assembly 22、provenance 13、fragments 11、cli 13、config 8、identity 9、original_repo 2、prep 8、pipeline 9、core 5；以实际运行输出为准）。
 
 ---
 

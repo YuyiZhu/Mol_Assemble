@@ -619,6 +619,8 @@ def _config_from_args(args: argparse.Namespace, library: FragmentLibrary) -> Ass
         config.assess.relax = True
     if getattr(args, "assess_intermediates", False):
         config.assess_intermediates = True
+    if getattr(args, "symmetric", False):
+        config.symmetric = True
     if getattr(args, "xtb_opt", False):
         config.xtb_filter.enabled = True
     if getattr(args, "xtb_bin", None):
@@ -1243,6 +1245,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--relax", action="store_true", help="评估时做局部 MMFF 松弛")
     p_run.add_argument("--assess-intermediates", action="store_true",
                        help="评估 core 与每层 arm 中间态（默认只评估最终产物）")
+    p_run.add_argument("--symmetric", action="store_true",
+                       help="对称组合：CORE 对称位点 + 两臂使用相同 fragment 的对称位点逐层生长")
     p_run.add_argument("--xtb-opt", action="store_true",
                        help="每次 splice 后用 xTB --opt --gfn 1 优化，并过滤连接位点二面角超阈值的分支")
     p_run.add_argument("--xtb-bin", default=None, help="xTB 可执行文件（--xtb-opt 时使用，默认 xtb）")

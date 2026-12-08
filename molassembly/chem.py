@@ -265,6 +265,24 @@ def is_saturated_carbon(atom: Chem.Atom) -> bool:
     return True
 
 
+def is_ethyl_ch2(atom: Chem.Atom) -> bool:
+    """是否为乙基上的 CH2（R–CH2–CH3）：2H、饱和、两个重邻居且其中一个是端基 CH3。"""
+    if atom.GetAtomicNum() != 6:
+        return False
+    heavy = [nb for nb in atom.GetNeighbors() if nb.GetAtomicNum() > 1]
+    h_neighbors = [nb for nb in atom.GetNeighbors() if nb.GetAtomicNum() == 1]
+    if len(heavy) != 2 or len(h_neighbors) != 2 or not is_saturated_carbon(atom):
+        return False
+    methyl_like = [
+        nb for nb in heavy
+        if nb.GetAtomicNum() == 6
+        and sum(1 for x in nb.GetNeighbors() if x.GetAtomicNum() > 1) == 1
+        and sum(1 for x in nb.GetNeighbors() if x.GetAtomicNum() == 1) == 3
+    ]
+    non_methyl = [nb for nb in heavy if nb not in methyl_like]
+    return len(methyl_like) == 1 and len(non_methyl) == 1
+
+
 def find_coupling_sites(
     mol: Chem.Mol,
     config: SiteConfig | None = None,
@@ -319,6 +337,9 @@ def find_coupling_sites(
             continue
         # 2H 饱和碳才能形成双键；不饱和 2H 碳（如 =CH2）不是有效结合位点
         if symbol == "C" and len(h_neighbors) == 2 and not is_saturated_carbon(atom):
+            continue
+        # 乙基上的 CH2（R–CH2–CH3）不作为结合位点
+        if is_ethyl_ch2(atom):
             continue
         if not cfg.include_methyl and symbol == "C" and heavy_degree == 1 and len(h_neighbors) == 3:
             continue
@@ -747,6 +768,8 @@ def resolve_bond_order(
         heavy_degree = sum(1 for nb in atom.GetNeighbors() if nb.GetAtomicNum() > 1)
         if heavy_degree == 1 and len(hs) == 3:
             raise ValueError(f"{label} 位点是甲基（CH3），不作为结合位点")
+        if is_ethyl_ch2(atom):
+            raise ValueError(f"{label} 位点是乙基上的 CH2（2H），不作为结合位点")
         if len(hs) not in (1, 2):
             raise ValueError(f"{label} 位点 H 数={len(hs)}，只支持 1H/2H 碳位点")
     if len(parent_h) == 1 and len(fragment_h) == 1:
