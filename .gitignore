@@ -26,3 +26,7 @@ benchmarks/
 #Agent.md
 CLAUDE.md
 USAGE.md
+
+# Secrets / local downloads
+.ssh_askpass.sh
+*.deb
