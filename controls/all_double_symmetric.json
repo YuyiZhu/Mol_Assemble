@@ -1,0 +1,21 @@
+{
+  "description": "core=38 + 片段5、layers=2 的全双键 C2 对称产物（目标 C64H34N10O10）",
+  "source_db": "runs/frag_20261202_ethyl_rule/frag.db",
+  "db": "runs/control_all_double/all_double.db",
+  "clean": true,
+  "fragments": ["38", "5"],
+  "assembly": {
+    "core": {"core_id": "core-38", "units": ["38"], "open_sites": [0, 1]},
+    "layers": 2,
+    "fragment_ids": ["5"],
+    "symmetric": true,
+    "n_workers": 1,
+    "max_products": 100,
+    "dedupe_against_db": false
+  },
+  "output": {
+    "sdf": "runs/control_all_double/all_double_products.sdf",
+    "csv": "runs/control_all_double/all_double_products.csv",
+    "png": "runs/control_all_double/all_double_gallery.png"
+  }
+}
