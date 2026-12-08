@@ -207,6 +207,31 @@ def _candidate_fragments(
     return sorted(ids)
 
 
+def _arm_pairs(
+    sites: Iterable[SiteSpec],
+    *,
+    h_count: int | None = None,
+) -> list[tuple[SiteSpec, SiteSpec]]:
+    """返回同一 fragment 中对称等价位点对；允许左右使用同一个 site index。
+
+    左右臂各自使用**独立的 fragment 副本**，因此左臂 attach(site A) 与右臂
+    attach(site A) 是合法的；这是生成 "两层之间双键" 的关键（片段5 只有两个 2H
+    位点：core 侧用一个，生长侧用另一个，但两个臂的副本各自独立）。
+    """
+    groups: dict[tuple[int, int], list[SiteSpec]] = defaultdict(list)
+    for site in sites:
+        if h_count is not None and site.h_count != h_count:
+            continue
+        groups[(site.symmetry_rank, site.h_count)].append(site)
+    pairs: list[tuple[SiteSpec, SiteSpec]] = []
+    for key in sorted(groups):
+        items = sorted(groups[key], key=lambda s: (s.atom_idx, s.h_idx))
+        for a in items:
+            for b in items:
+                pairs.append((a, b))
+    return pairs
+
+
 def _enumerate_plans(
     config: AssemblyConfig,
     library: FragmentLibrary,
@@ -214,11 +239,10 @@ def _enumerate_plans(
     *,
     max_plans: int = _MAX_PLANS,
 ) -> list[list[SymLayer]]:
-    """枚举对称生长计划。"""
+    """枚举对称生长计划（左右臂是独立 fragment 副本）。"""
     layers = int(config.layers)
     if layers <= 0:
         return [[]]
-    parent_h = int(core_open_h)
     candidates = _candidate_fragments(config, library)
     plans: list[list[SymLayer]] = []
 
@@ -228,25 +252,24 @@ def _enumerate_plans(
         terminal = depth == layers
         for fid in candidates:
             frag = library.get(fid)
-            attach_pairs = _site_pairs(frag.sites, h_count=parent_h)
-            for attach in attach_pairs:
+            for attach in _arm_pairs(frag.sites, h_count=parent_h):
                 if terminal:
                     plans.append(acc + [SymLayer(fid, attach, None)])
                     if len(plans) >= max_plans:
                         return
                     continue
-                attach_atoms = {attach[0].atom_idx, attach[1].atom_idx}
-                growth_pairs = _site_pairs(frag.sites, exclude_atoms=attach_atoms)
-                for growth in growth_pairs:
-                    if growth[0].h_count != growth[1].h_count:
+                # 左右副本各自只用掉自己的 attach 位点；另一侧的 attach 位点在该副本里仍可作生长位点
+                for growth in _arm_pairs(frag.sites):
+                    if growth[0].atom_idx == attach[0].atom_idx:
+                        continue
+                    if growth[1].atom_idx == attach[1].atom_idx:
                         continue
                     rec(depth + 1, int(growth[0].h_count), acc + [SymLayer(fid, attach, growth)])
                     if len(plans) >= max_plans:
                         return
 
-    rec(1, parent_h, [])
+    rec(1, int(core_open_h), [])
     return plans
-
 
 def _core_site_h_count(mol: Chem.Mol, site: OpenSite) -> int:
     atom = mol.GetAtomWithIdx(int(site.atom_idx))
