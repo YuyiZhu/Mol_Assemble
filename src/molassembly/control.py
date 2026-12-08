@@ -1,0 +1,198 @@
+"""JSON 控制文件驱动的组合运行器。
+
+将“读配置 → 导入片段 → 选择 core → 运行组合 → 写库 → 校验 → 可选导出”
+封装为 :class:`ControlFileRunner`，脚本只保留参数解析和结果打印。
+
+控制文件字段见 ``controls/README.md``；路径均相对于执行命令的当前目录。
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import provenance
+from .assembly import AssemblyRunResult, run_assembly
+from .config import AssemblyConfig, assembly_config_from_dict
+from .db import Database
+from .export import ProductExporter
+from .fragments import FragmentLibrary
+from .models import ProductRecord
+from .symmetric import AutoCoreSelector
+
+
+class ControlFileError(ValueError):
+    """控制文件/运行前置条件不合法。"""
+
+
+@dataclass
+class ControlRunReport:
+    """一次控制文件执行的汇总结果。"""
+
+    control_path: Path
+    run_ids: list[str] = field(default_factory=list)
+    imported_fragments: list[str] = field(default_factory=list)
+    auto_cores: list[str] = field(default_factory=list)
+    products: list[ProductRecord] = field(default_factory=list)
+    verification_ok: int = 0
+    error: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None and self.verification_ok == len(self.products)
+
+    @property
+    def statuses(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for product in self.products:
+            counts[product.status] = counts.get(product.status, 0) + 1
+        return counts
+
+
+class ControlFileRunner:
+    """按控制文件运行一次（或一组）组合。
+
+    职责边界：
+    * 只负责“组合并写入 SQLite”；CSV/SDF/PNG 默认不生成；
+    * 可以运行固定 core，也可以根据 ``auto_core`` 从片段库自动挑选
+      单片段/双片段对称 core；
+    * 最后调用 :mod:`molassembly.provenance` 回放校验每个最终产物。
+
+    Args:
+        control_path: JSON 控制文件路径。
+    """
+
+    def __init__(self, control_path: str | Path) -> None:
+        self.control_path = Path(control_path).expanduser().resolve()
+        if not self.control_path.exists():
+            raise FileNotFoundError(f"控制文件不存在: {self.control_path}")
+        self.control: dict = json.loads(self.control_path.read_text(encoding="utf-8"))
+        self.source_db = self._resolve(self.control.get("source_db"))
+        self.target_db_path = self._resolve(self.control.get("db"))
+        if not self.source_db or not self.target_db_path:
+            raise ControlFileError("控制文件缺少 source_db 或 db")
+        if not self.source_db.exists():
+            raise ControlFileError(f"source_db 不存在: {self.source_db}")
+
+    @staticmethod
+    def _resolve(path: str | None) -> Path | None:
+        return Path(path).expanduser().resolve() if path else None
+
+    @staticmethod
+    def _remove_db_files(db_path: Path) -> None:
+        for suffix in ("", "-wal", "-shm"):
+            target = Path(str(db_path) + suffix)
+            if target.exists():
+                target.unlink()
+
+    def _import_fragments(self, source: Database, target: Database) -> list[str]:
+        spec = self.control.get("fragments")
+        if spec in ("all", "*"):
+            needed = {fragment.fragment_id for fragment in source.list_fragments(limit=None)}
+        elif spec is None:
+            needed = set()
+        else:
+            needed = {str(x) for x in spec}
+        assembly = self.control.get("assembly") or {}
+        core = assembly.get("core") or {}
+        if isinstance(core, dict):
+            needed.update(str(x) for x in core.get("units", []) or [])
+        needed.update(str(x) for x in assembly.get("fragment_ids", []) or [])
+        imported: list[str] = []
+        for fragment_id in sorted(needed):
+            fragment = source.get_fragment(fragment_id)
+            if fragment is None:
+                raise ControlFileError(f"片段不存在于 source_db: {fragment_id}")
+            target.upsert_fragment(fragment)
+            imported.append(fragment_id)
+        return imported
+
+    def _make_config(self, core=None) -> AssemblyConfig:
+        assembly = dict(self.control.get("assembly") or {})
+        # auto_core 模式不需要显式 core
+        if core is not None:
+            assembly["core"] = {
+                "core_id": core.core_id,
+                "units": list(core.units),
+                "joins": [list(j) for j in core.joins],
+                "open_sites": list(core.open_sites or []),
+            }
+        config = assembly_config_from_dict(assembly)
+        if self.control.get("run_id"):
+            config.run_id = str(self.control["run_id"])
+        return config
+
+    def _run_single(self, db: Database, library: FragmentLibrary,
+                    config: AssemblyConfig) -> AssemblyRunResult:
+        return run_assembly(db, library, config)
+
+    def run(self) -> ControlRunReport:
+        """执行控制文件并返回汇总报告（不抛业务异常）。"""
+        report = ControlRunReport(control_path=self.control_path)
+        if self.control.get("clean", False):
+            self._remove_db_files(self.target_db_path)
+        self.target_db_path.parent.mkdir(parents=True, exist_ok=True)
+        source = Database(self.source_db, create=False)
+        target = Database(self.target_db_path)
+        try:
+            report.imported_fragments = self._import_fragments(source, target)
+            library = FragmentLibrary(list(target.list_fragments(limit=None)))
+            auto = self.control.get("auto_core")
+            if auto:
+                types = tuple(auto.get("types", ["single", "double"])) if isinstance(auto, dict) else ("single", "double")
+                max_per_type = int(auto.get("max_per_type", 1)) if isinstance(auto, dict) else 1
+                cores = AutoCoreSelector(library, types=types, max_per_type=max_per_type).select()
+                if not cores:
+                    raise ControlFileError("auto_core 未从片段库找到对称 core")
+                report.auto_cores = [core.core_id for core in cores]
+                for core in cores:
+                    config = self._make_config(core)
+                    result = self._run_single(target, library, config)
+                    if not result.ok:
+                        raise ControlFileError(f"组合失败（{core.core_id}）：{result.error}")
+                    report.run_ids.append(result.run_id)
+            else:
+                config = self._make_config()
+                result = self._run_single(target, library, config)
+                if not result.ok:
+                    raise ControlFileError(f"组合失败：{result.error}")
+                report.run_ids.append(result.run_id)
+
+            run_ids = set(report.run_ids)
+            report.products = [
+                product for product in target.list_products(kind="product", limit=None)
+                if product.run_id in run_ids
+            ]
+            for product in report.products:
+                verification = provenance.verify_provenance(target, library, product.product_id)
+                if verification.get("ok"):
+                    report.verification_ok += 1
+            self._export_if_requested(report)
+            return report
+        except Exception as exc:  # noqa: BLE001 - 控制文件运行边界统一报告
+            report.error = str(exc)
+            return report
+        finally:
+            source.close()
+            target.close()
+
+    def _export_if_requested(self, report: ControlRunReport) -> None:
+        """控制文件可选 output 字段；默认不导出，保持组合阶段只写库。"""
+        output = self.control.get("output") or {}
+        if not output:
+            return
+        # 多个 run 时给文件名加 run_id 后缀，避免互相覆盖
+        for run_id in report.run_ids:
+            suffix = "" if len(report.run_ids) == 1 else f".{run_id}"
+            def with_suffix(value):
+                if not value:
+                    return None
+                path = Path(value)
+                return path.with_name(f"{path.stem}{suffix}{path.suffix}")
+            with ProductExporter(self.target_db_path, run_id=run_id) as exporter:
+                exporter.export(
+                    sdf_path=with_suffix(output.get("sdf")),
+                    csv_path=with_suffix(output.get("csv")),
+                    png_path=with_suffix(output.get("png")),
+                )

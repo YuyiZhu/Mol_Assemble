@@ -17,11 +17,11 @@
 
 | 需求 | 用户原话要点 | 子系统 | 模块 | 状态 |
 |---|---|---|---|---|
-| 1 | 「轻量数据库增删改查」+「每组合一个分子与已组合数据库比对去重」 | SQLite 数据层 | `molassembly/db.py`、`molassembly/models.py` | db 【已实现】（`tests/test_db.py`）；models 【已实现】 |
-| 2 | 「结构合理性/可合成性/位阻/平面性判断」 | 结构评估层 | `molassembly/assess.py` | 【已实现】 |
-| 3 | 「高效并行组合」 | 组合引擎 | `molassembly/assembly.py` + `molassembly/chem.py` + `molassembly/fragments.py` | assembly 【已实现】；chem 【已实现】；fragments 【已实现】 |
-| 4 | 「每个片段可追溯」 | 溯源/回放/导出 | `molassembly/provenance.py` + `models.py` | 【已实现】（`AtomSource`/RLE/装配树/回放/导出） |
-| — | 入口与配置 | CLI / 配置 | `molassembly/cli.py`、`molassembly/config.py`、`molassembly/examples.py` | cli 【已实现】；config/examples 【已实现】 |
+| 1 | 「轻量数据库增删改查」+「每组合一个分子与已组合数据库比对去重」 | SQLite 数据层 | `src/molassembly/db.py`、`src/molassembly/models.py` | db 【已实现】（`tests/test_db.py`）；models 【已实现】 |
+| 2 | 「结构合理性/可合成性/位阻/平面性判断」 | 结构评估层 | `src/molassembly/assess.py` | 【已实现】 |
+| 3 | 「高效并行组合」 | 组合引擎 | `src/molassembly/assembly.py` + `src/molassembly/chem.py` + `src/molassembly/fragments.py` | assembly 【已实现】；chem 【已实现】；fragments 【已实现】 |
+| 4 | 「每个片段可追溯」 | 溯源/回放/导出 | `src/molassembly/provenance.py` + `models.py` | 【已实现】（`AtomSource`/RLE/装配树/回放/导出） |
+| — | 入口与配置 | CLI / 配置 | `src/molassembly/cli.py`、`src/molassembly/config.py`、`src/molassembly/examples.py` | cli 【已实现】；config/examples 【已实现】 |
 
 ### 1.2 分层架构
 
@@ -135,7 +135,7 @@
 | 行序列化 | `models.py` 的 `product_to_row/product_from_row`、`atom_sources_to_json` 等 | 单一序列化来源，避免 db 与其他模块字段漂移 |
 | 版本管理 | `PRAGMA user_version`（当前 **`SCHEMA_VERSION = 2`**；v2 新增片段导入状态表 `fragment_ingest_rows`） | 轻量 schema 迁移；`create=True` 打开 v1 旧库时自动补建 v2 表并升级 `user_version`（有回归测试） |
 
-【已实现】`molassembly/db.py` 的模块 docstring 明确：`PRAGMA journal_mode=WAL; synchronous=NORMAL; foreign_keys=ON; busy_timeout=30000`；当前 `user_version=2`（v1 旧库 `create=True` 自动升级并补建 `fragment_ingest_rows`）；测试见 `tests/test_db.py`。
+【已实现】`src/molassembly/db.py` 的模块 docstring 明确：`PRAGMA journal_mode=WAL; synchronous=NORMAL; foreign_keys=ON; busy_timeout=30000`；当前 `user_version=2`（v1 旧库 `create=True` 自动升级并补建 `fragment_ingest_rows`）；测试见 `tests/test_db.py`。
 
 ### 2.2 表结构（与 `db.py` 实际 DDL 对齐）
 
@@ -333,7 +333,7 @@ CREATE UNIQUE INDEX ux_products_final_inchi
 
 ## 3. 需求 2：结构合理性 / 可合成性 / 位阻 / 平面性评估
 
-> 【进行中】`molassembly/assess.py`（owner: assess-engineer），接口契约见 `INTERFACES.md §4`。本节描述**评估体系设计**与默认阈值；具体公式与边界以最终 `assess.py` 实现为准。
+> 【进行中】`src/molassembly/assess.py`（owner: assess-engineer），接口契约见 `INTERFACES.md §4`。本节描述**评估体系设计**与默认阈值；具体公式与边界以最终 `assess.py` 实现为准。
 
 ### 3.1 四层评估流水线
 
@@ -514,7 +514,7 @@ validity_score = 硬失败=0；否则按 flags/metric 惩罚
 
 ## 4. 需求 3：高效并行组合架构
 
-> 语义与接口以 `INTERFACES.md §3/§6` 为准；实现见 `molassembly/assembly.py`（【已实现】）、`molassembly/chem.py`（【已实现】）、`molassembly/fragments.py`（【已实现】）。
+> 语义与接口以 `INTERFACES.md §3/§6` 为准；实现见 `src/molassembly/assembly.py`（【已实现】）、`src/molassembly/chem.py`（【已实现】）、`src/molassembly/fragments.py`（【已实现】）。
 
 ### 4.1 组合语义形式化
 
@@ -724,7 +724,7 @@ validity_score = 硬失败=0；否则按 flags/metric 惩罚
 
 ## 5. 需求 4：片段级可追溯模型
 
-> 【已实现】`molassembly/provenance.py` + `models.py`（`AtomSource`、RLE、装配树、回放、导出）。本节说明数据模型与算法，细节以代码为准。
+> 【已实现】`src/molassembly/provenance.py` + `models.py`（`AtomSource`、RLE、装配树、回放、导出）。本节说明数据模型与算法，细节以代码为准。
 
 ### 5.1 追溯的四个层次
 
@@ -855,7 +855,7 @@ root: kind='core'  parent_id=NULL  layer=0  depth_l=depth_r=0
 
 ---
 
-## 6. 配置参考（`molassembly/config.py`，【已实现】）
+## 6. 配置参考（`src/molassembly/config.py`，【已实现】）
 
 ### 6.1 加载方式
 
@@ -895,7 +895,7 @@ cfg = load_assembly_config("config.json")   # JSON → AssemblyConfig（纯 data
 
 #### 对称组合模式配置
 
-`AssemblyConfig.symmetric: bool = False`。为 true 时走 `molassembly/symmetric.py`：CORE 必须有两个对称开放位点
+`AssemblyConfig.symmetric: bool = False`。为 true 时走 `src/molassembly/symmetric.py`：CORE 必须有两个对称开放位点
 （单片段取 symmetry_rank 相同的位点；两片段要求两个单元为同一 fragment 且开放位点对称），每层左右臂使用同一
 fragment 的两个对称 attach 位点，非末端层再取对称 growth 位点，只枚举 C2 对称产物。当前不能与 `xtb_filter` 同时启用。
 
@@ -1034,7 +1034,7 @@ fragment 的两个对称 attach 位点，非末端层再取对称 growth 位点�
 
 ## 7. 片段提供流水线（CSV 状态机 + 3D 获取 + 核心自动提取）
 
-> 【已实现】`molassembly/pipeline.py`（CSV 状态机）、`molassembly/prep.py`（3D 获取/两阶段优化）、`molassembly/core.py`（核心自动提取）；CLI 见 `fragments ingest` / `fragments ingest-log` / `core suggest` / `core extract`，并有 `assembly run --core-units auto`。详细使用见 [`03_usage.md`](./03_usage.md)，设计背景见 [`06_csv_pipeline.md`](./06_csv_pipeline.md)。
+> 【已实现】`src/molassembly/pipeline.py`（CSV 状态机）、`src/molassembly/prep.py`（3D 获取/两阶段优化）、`src/molassembly/core.py`（核心自动提取）；CLI 见 `fragments ingest` / `fragments ingest-log` / `core suggest` / `core extract`，并有 `assembly run --core-units auto`。详细使用见 [`03_usage.md`](./03_usage.md)，设计背景见 [`06_csv_pipeline.md`](./06_csv_pipeline.md)。
 
 ### 7.1 端到端流程与定位
 
@@ -1125,21 +1125,21 @@ xTB 是**外部可选依赖**：`xtb_bin` / `xtb_gfn` / `xtb_extra_args` / `xtb_
 
 | 模块 | 状态 | 契约 | 说明 |
 |---|---|---|---|
-| `molassembly/models.py` | ✅ | §2 | 数据模型 + 序列化辅助（AtomSource RLE / open_sites / product row） |
-| `molassembly/config.py` | ✅ | — | 全部配置 dataclass + JSON 加载 |
-| `molassembly/chem.py` | ✅ | §6 | 单步拼接（proper rotation、二面角采样、原子映射、位点识别、生长位点策略、核心位点选择） |
-| `molassembly/fragments.py` | ✅ | §6 | `FragmentLibrary`：add/add_from_smiles/from_directory/JSON 序列化、位点检测 |
-| `molassembly/assess.py` | ✅ | §4 | 结构评估（硬失败/指标/评分/可选松弛） |
-| `molassembly/db.py` | ✅ | §5 | SQLite CRUD/去重/lineage/stats/WAL（`tests/test_db.py`） |
-| `molassembly/assembly.py` | ✅ | §6 | Phase L/R、进程池、去重、批量入库、运行统计 |
-| `molassembly/provenance.py` | ✅ | §6 | 核心构建、原子来源合并、装配树格式化、回放、校验、SDF/CSV/JSONL、SVG |
-| `molassembly/identity.py` | ✅ | — | 多套唯一标识/多语义去重键（InChI/InChIKey/SMILES/连通性/互变异构/MolHash/分子式预筛）+ `same_molecule`/`describe`；9 个专项测试 |
-| `molassembly/prep.py` | ✅ | — | 片段 3D 获取/两阶段优化：ETKDG + 力场（MMFF94/UFF）+ 可选外部 xTB（GFN2）；`prepare_from_smiles/prepare_many/optimize_with_ff/optimize_with_xtb`；8 个专项测试 |
-| `molassembly/pipeline.py` | ✅ | — | CSV 增量导入状态机（RECEIVED/VALIDATED/DUPLICATE/PREPARING/READY/FAILED/SKIPPED）、逐行状态持久化、跨批 InChIKey 去重；`ingest_csv/FragmentIngestor`；8 个专项测试 |
-| `molassembly/core.py` | ✅ | — | 从片段库自动提取核心（≥2 位点；auto/most-sites/most-rings/smallest/name:/fragment:）；`core suggest/extract`、`assembly --core-units auto`；5 个专项测试 |
-| `molassembly/examples.py` | ✅ | — | 示例片段库（10 个）与示例配置生成 |
-| `molassembly/cli.py` | ✅ | §6 | CLI：`init-db/fragments(import/build/list/show/delete/export/validate/ingest/ingest-log)/assembly/products/trace/export/stats/runs/assess/dedupe/identify/core(suggest/extract)/demo`；demo/全流程已集成验证 |
-| `molassembly/__main__.py` | ✅ | — | `python -m molassembly` 短入口（等价 `python -m molassembly.cli`） |
+| `src/molassembly/models.py` | ✅ | §2 | 数据模型 + 序列化辅助（AtomSource RLE / open_sites / product row） |
+| `src/molassembly/config.py` | ✅ | — | 全部配置 dataclass + JSON 加载 |
+| `src/molassembly/chem.py` | ✅ | §6 | 单步拼接（proper rotation、二面角采样、原子映射、位点识别、生长位点策略、核心位点选择） |
+| `src/molassembly/fragments.py` | ✅ | §6 | `FragmentLibrary`：add/add_from_smiles/from_directory/JSON 序列化、位点检测 |
+| `src/molassembly/assess.py` | ✅ | §4 | 结构评估（硬失败/指标/评分/可选松弛） |
+| `src/molassembly/db.py` | ✅ | §5 | SQLite CRUD/去重/lineage/stats/WAL（`tests/test_db.py`） |
+| `src/molassembly/assembly.py` | ✅ | §6 | Phase L/R、进程池、去重、批量入库、运行统计 |
+| `src/molassembly/provenance.py` | ✅ | §6 | 核心构建、原子来源合并、装配树格式化、回放、校验、SDF/CSV/JSONL、SVG |
+| `src/molassembly/identity.py` | ✅ | — | 多套唯一标识/多语义去重键（InChI/InChIKey/SMILES/连通性/互变异构/MolHash/分子式预筛）+ `same_molecule`/`describe`；9 个专项测试 |
+| `src/molassembly/prep.py` | ✅ | — | 片段 3D 获取/两阶段优化：ETKDG + 力场（MMFF94/UFF）+ 可选外部 xTB（GFN2）；`prepare_from_smiles/prepare_many/optimize_with_ff/optimize_with_xtb`；8 个专项测试 |
+| `src/molassembly/pipeline.py` | ✅ | — | CSV 增量导入状态机（RECEIVED/VALIDATED/DUPLICATE/PREPARING/READY/FAILED/SKIPPED）、逐行状态持久化、跨批 InChIKey 去重；`ingest_csv/FragmentIngestor`；8 个专项测试 |
+| `src/molassembly/core.py` | ✅ | — | 从片段库自动提取核心（≥2 位点；auto/most-sites/most-rings/smallest/name:/fragment:）；`core suggest/extract`、`assembly --core-units auto`；5 个专项测试 |
+| `src/molassembly/examples.py` | ✅ | — | 示例片段库（10 个）与示例配置生成 |
+| `src/molassembly/cli.py` | ✅ | §6 | CLI：`init-db/fragments(import/build/list/show/delete/export/validate/ingest/ingest-log)/assembly/products/trace/export/stats/runs/assess/dedupe/identify/core(suggest/extract)/demo`；demo/全流程已集成验证 |
+| `src/molassembly/__main__.py` | ✅ | — | `python -m molassembly` 短入口（等价 `python -m molassembly.cli`） |
 | `tests/conftest.py` | ✅ | — | 共享 fixture（SMILES → 3D 显式 H 分子） |
 | `tests/test_db.py` | ✅ | §5 | DB 测试 |
 | `tests/test_chem.py` / `test_fragments.py` / `test_db.py` / `test_assess.py` / `test_assembly.py` / `test_provenance.py` / `test_config.py` / `test_cli.py` / `test_identity.py` / `test_original_repo.py` / `test_prep.py` / `test_pipeline.py` / `test_core.py` | ✅ | — | 全部测试已随模块交付（`test_original_repo.py` 校验原仓库输入片段（examples/original_repo）可导入/可用；`test_prep/test_pipeline/test_core` 覆盖 xTB 回退、CSV 状态机、核心提取） |

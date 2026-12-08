@@ -6,8 +6,8 @@
 > **片段提供（CSV）→ 校验 → 数据库去重 → 获取 3D 信息（力场 + 可选 xTB 半经验优化）→ 入库（READY）**
 >
 > 组合阶段再从片段库中**自动提取 core**，最后进入「分子拼接 → 产物」。
-> 对应代码：`molassembly/pipeline.py`（状态机）、`molassembly/prep.py`（3D 获取/优化）、
-> `molassembly/core.py`（核心自动提取）、`molassembly/cli.py`（命令）。
+> 对应代码：`src/molassembly/pipeline.py`（状态机）、`src/molassembly/prep.py`（3D 获取/优化）、
+> `src/molassembly/core.py`（核心自动提取）、`src/molassembly/cli.py`（命令）。
 
 ---
 
@@ -42,7 +42,7 @@
 
 ## 2. 状态机定义
 
-代码：`molassembly/pipeline.py`（`IngestState` / `TRANSITIONS` / `IngestRow`）。
+代码：`src/molassembly/pipeline.py`（`IngestState` / `TRANSITIONS` / `IngestRow`）。
 
 | 状态 | 含义 | 后继状态 |
 |---|---|---|
@@ -116,7 +116,7 @@ python3 -m molassembly.cli fragments ingest --db out/m.db --csv examples/fragmen
 
 ## 4. 3D 信息获取（力场 + xTB 半经验优化）
 
-代码：`molassembly/prep.py`；配置：`PrepConfig`（`molassembly/config.py`）。
+代码：`src/molassembly/prep.py`；配置：`PrepConfig`（`src/molassembly/config.py`）。
 
 ### 4.1 两阶段流程
 
@@ -182,7 +182,7 @@ python3 -m molassembly.cli fragments ingest --db out/m.db --csv batch.csv \
 
 ## 5. 从片段中自动提取 core（无 core CSV）
 
-代码：`molassembly/core.py`。核心的**硬性条件：至少 2 个 X–H 偶联位点**（左右臂各需一个开放位点）。
+代码：`src/molassembly/core.py`。核心的**硬性条件：至少 2 个 X–H 偶联位点**（左右臂各需一个开放位点）。
 在合格候选上按特征打分/排序，支持多种策略：
 
 | 策略 | 规则 |

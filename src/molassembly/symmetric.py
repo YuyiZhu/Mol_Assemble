@@ -54,31 +54,6 @@ class SymLayer:
     growth: tuple[SiteSpec, SiteSpec] | None  # 下一层的对称 growth 位点；末端为 None
 
 
-def _site_pairs(
-    sites: Iterable[SiteSpec],
-    *,
-    h_count: int | None = None,
-    exclude_atoms: set[int] | None = None,
-) -> list[tuple[SiteSpec, SiteSpec]]:
-    """同一 fragment 内 symmetry_rank（及可选 H 数）相同的位点对。"""
-    exclude = set(exclude_atoms or ())
-    groups: dict[tuple[int, int], list[SiteSpec]] = defaultdict(list)
-    for site in sites:
-        if site.atom_idx in exclude:
-            continue
-        if h_count is not None and site.h_count != h_count:
-            continue
-        groups[(site.symmetry_rank, site.h_count)].append(site)
-    pairs: list[tuple[SiteSpec, SiteSpec]] = []
-    for key in sorted(groups):
-        items = sorted(groups[key], key=lambda s: (s.atom_idx, s.h_idx))
-        for i in range(len(items)):
-            for j in range(i + 1, len(items)):
-                if items[i].atom_idx != items[j].atom_idx:
-                    pairs.append((items[i], items[j]))
-    return pairs
-
-
 def _site_rank_in_mol(mol: Chem.Mol) -> list[int]:
     try:
         return list(Chem.CanonicalRankAtoms(mol, breakTies=False))
@@ -745,3 +720,33 @@ def find_auto_symmetric_cores(
         doubles.sort(key=lambda item: -item[0])
         cores.extend(core for _, core in doubles[:max_per_type])
     return cores
+
+
+class AutoCoreSelector:
+    """从片段库中自动挑选对称 core。
+
+    这是对 :func:`find_auto_symmetric_cores` 的面向对象封装，便于控制文件、
+    服务端任务和单元测试注入不同片段库/策略。
+
+    Args:
+        library: 片段库。
+        types: 要搜索的 core 类型，可包含 ``"single"`` / ``"double"``。
+        max_per_type: 每种类型最多返回多少个候选。
+    """
+
+    def __init__(
+        self,
+        library: FragmentLibrary,
+        *,
+        types: tuple[str, ...] = ("single", "double"),
+        max_per_type: int = 1,
+    ) -> None:
+        self.library = library
+        self.types = types
+        self.max_per_type = int(max_per_type)
+
+    def select(self) -> list[CoreSpec]:
+        """返回按对称性/位点距离挑选出的 core 列表。"""
+        return find_auto_symmetric_cores(
+            self.library, types=self.types, max_per_type=self.max_per_type
+        )

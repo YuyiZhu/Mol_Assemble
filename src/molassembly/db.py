@@ -659,9 +659,9 @@ class Database:
 
     def __exit__(
         self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: TracebackType | None,
+        _exc_type: type[BaseException] | None,
+        _exc: BaseException | None,
+        _tb: TracebackType | None,
     ) -> None:
         self.close()
 
@@ -937,7 +937,7 @@ class Database:
                     "method": str(row["method"]),
                     "energy": row["energy"],
                     "error": str(row["error"]),
-                    "history": _parse_json_dict(row["history_json"]) if False else json.loads(row["history_json"] or "[]"),
+                    "history": json.loads(row["history_json"] or "[]"),
                     "created_at": str(row["created_at"]),
                     "updated_at": str(row["updated_at"]),
                 }

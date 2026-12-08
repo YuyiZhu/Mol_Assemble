@@ -343,7 +343,7 @@ R = I + sinθ·K + (1 − cosθ)·K²
 | 并行 | 单线程串行，每次调用重复读文件（`main.py:272-273`） | 进程池、worker 初始化缓存、chunk、parent 统一写库 | 缺失 |
 | 片段级溯源 | 无；Merge/RemoveAtom 后原子来源不可恢复（`main.py:348-378`） | `AtomSource`（原子级来源）+ RLE 压缩 + 装配树 + 回放 + SDF/CSV 导出 | 缺失 |
 | 手性/立体化学 | `-I` 镜像分支会反转手性（`main.py:167-168`） | 只用真旋转；保留/校验立体化学 | 错误 + 缺失 |
-| 配置化 | 无配置文件，全硬编码 | 纯 dataclass 配置 + JSON 覆盖（`molassembly/config.py`） | 缺失 |
+| 配置化 | 无配置文件，全硬编码 | 纯 dataclass 配置 + JSON 覆盖（`src/molassembly/config.py`） | 缺失 |
 | CLI/工程化 | 无 CLI，改源码才能换输入（`main.py:432-437`） | `python3 -m molassembly.cli` 子命令 + 测试 + 打包 | 缺失 |
 | 错误处理 | 裸 `Exception`、未捕获 sanitize 失败、`None` 解包崩溃 | 契约化异常/降级、评估返回 reject 而非抛错 | 缺失 |
 | 测试 | 无 `tests/` | pytest 全模块覆盖、离线快速 | 缺失 |
@@ -352,11 +352,11 @@ R = I + sinθ·K + (1 − cosθ)·K²
 
 | 原型资产 | 处理方式 | 落点（新系统） |
 |---|---|---|
-| X–H 位点方向 ≈ 新键方向、180° 反向平行、刚性变换 | **复用几何思想** | `molassembly/chem.py` 的 `splice_molecules`（新系统已实现，以代码为准） |
+| X–H 位点方向 ≈ 新键方向、180° 反向平行、刚性变换 | **复用几何思想** | `src/molassembly/chem.py` 的 `splice_molecules`（新系统已实现，以代码为准） |
 | Rodrigues 一般分支公式 | 复用但**重写特殊分支**（真旋转；正交性/det 断言） | 同上 |
 | `CombineMols` + `EditableMol` + 删两个 H | 复用操作序列，但必须**同步产出原子映射** | 同上（`SpliceResult`，契约 §6） |
-| `load_mol` 思路（保留 H/3D、读后 sanitize） | 重写为可复用函数（支持 molblock 字符串、多格式、错误契约） | `molassembly/chem.py:load_mol/load_molblock` |
-| 位点扫描规则 | **重写**：按 `SiteConfig`（元素 C/N/O/S、min_heavy_degree、芳香性、每片段上限） | `molassembly/fragments.py`（已实现，以代码为准） |
+| `load_mol` 思路（保留 H/3D、读后 sanitize） | 重写为可复用函数（支持 molblock 字符串、多格式、错误契约） | `src/molassembly/chem.py:load_mol/load_molblock` |
+| 位点扫描规则 | **重写**：按 `SiteConfig`（元素 C/N/O/S、min_heavy_degree、芳香性、每片段上限） | `src/molassembly/fragments.py`（已实现，以代码为准） |
 | `get_symm_sites` 对称性思路 | 重写为片段位点元数据的一部分（`SiteSpec.symmetry_rank`，减少等价组合） | 同上 |
 | 输出单 `.mol` | 重写为 `ProductRecord` → SQLite + SDF/CSV 导出 | `db.py` / `provenance.py`（已实现，以代码为准） |
 | 无配置、无 CLI | 新建 | `config.py`（已实现）/ `cli.py`（进行中） |
@@ -502,7 +502,7 @@ R = I + sinθ·K + (1 − cosθ)·K²
 
 - **证据**：只有 `Chem.SanitizeMol`（`upstream/main.py:383`）；无位阻、平面性、SA Score、PAINS/Brenk、小环、未定义手性、成键几何等任何检查或评分；`SanitizeMol` 失败直接抛异常，没有 reject/warn 分级。
 - **影响**：产物质量不可控；无法在组合阶段剪枝坏结构；无法按分数排序/筛选；需求 2 全部缺失。
-- **修复方向**：`molassembly/assess.py`（契约 §4）：硬性失败（sanitize/不连通/价态/元素/自由基/电荷/severe clash）→ reject；指标化 steric/planarity/synth → 评分；可选 MMFF 局部松弛（`docs/02_improvement_plan.md §3`）。
+- **修复方向**：`src/molassembly/assess.py`（契约 §4）：硬性失败（sanitize/不连通/价态/元素/自由基/电荷/severe clash）→ reject；指标化 steric/planarity/synth → 评分；可选 MMFF 局部松弛（`docs/02_improvement_plan.md §3`）。
 
 ### P13【高】串行、重复 I/O、无组合枚举/并行（需求 3 缺失）
 
@@ -514,7 +514,7 @@ R = I + sinθ·K + (1 − cosθ)·K²
 
 - **证据**：`upstream/main.py:419-437` 写死输入文件名、`pairB=(4,5)`、输出前缀、键长；没有 `argparse`/配置文件；`import` 采用裸模块名（`:25`）依赖运行目录。旧 README 的「用法」只是 `uv run python main.py`（`旧 README:37`），没有任何参数。
 - **影响**：换输入必须改源码；无法批量/脚本化；无法复现某次运行的参数；需求 1–4 的配置面（core/layers/片段集合/评估阈值/worker 数）无从表达。
-- **修复方向**：`molassembly/cli.py` 子命令 + `AssemblyConfig` JSON（`config.py` 已实现配置对象）。
+- **修复方向**：`src/molassembly/cli.py` 子命令 + `AssemblyConfig` JSON（`config.py` 已实现配置对象）。
 
 ### P15【中低】工程与可维护性问题
 
@@ -570,7 +570,7 @@ R = I + sinθ·K + (1 − cosθ)·K²
 | 需求 2：结构合理性/可合成性/位阻/平面性判断 | P08、P12、P19、P20、P05 | `docs/02_improvement_plan.md` §3：硬失败清单、四类指标、阈值、评分、可选 MMFF 松弛 |
 | 需求 3：高效并行组合 | P13、P14、P03、P06 | `docs/02_improvement_plan.md` §4：core 种子、Phase L/R、任务分块、进程池、内存+DB 去重、剪枝、复杂度分析 |
 | 需求 4：每个片段可追溯 | P11、P09、P01、P07 | `docs/02_improvement_plan.md` §5：`AtomSource`、RLE、装配树、junction、回放重建、SDF/CSV 导出 |
-| 横切：几何原语修复 | P01、P02、P05、P06、P09、P20 | `molassembly/chem.py`（契约 §6）：真旋转 + 原子映射 + 确定性 |
+| 横切：几何原语修复 | P01、P02、P05、P06、P09、P20 | `src/molassembly/chem.py`（契约 §6）：真旋转 + 原子映射 + 确定性 |
 
 ---
 

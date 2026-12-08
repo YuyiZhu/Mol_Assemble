@@ -1,6 +1,6 @@
 # 05 · 分子唯一标识方案：InChIKey 之外还能用什么
 
-> **文档定位**：回答"除 InChIKey 外，还能用什么来确定唯一分子"，并说明本项目最终采用的多标识/多语义去重策略与代码落点（`molassembly/identity.py`、`db.py`、`assembly.py`）。
+> **文档定位**：回答"除 InChIKey 外，还能用什么来确定唯一分子"，并说明本项目最终采用的多标识/多语义去重策略与代码落点（`src/molassembly/identity.py`、`db.py`、`assembly.py`）。
 > **实测环境**：RDKit 2025.09.6、Python 3.13、InChI 1.07（RDKit 内置）；本文表格中的"实测"均来自本项目脚本对真实分子的运行结果。
 
 ---

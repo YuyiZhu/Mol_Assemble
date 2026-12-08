@@ -238,7 +238,6 @@ def make_table(
     *,
     header: bool = True,
     mono_cols: Iterable[int] = (),
-    font_size: float | None = None,
 ) -> LongTable:
     mono_cols = set(mono_cols)
     data: list[list[Paragraph]] = []
@@ -342,7 +341,7 @@ def render_tree(records: list[dict[str, Any]], max_children: int = 200) -> str:
 # 采集：文件/目录作用（人工整理）
 # --------------------------------------------------------------------------- #
 FOLDER_PURPOSE: list[tuple[str, str, str]] = [
-    ("molassembly/", "核心 Python 包", "数据模型、拼接几何、片段库、结构评估、SQLite 数据层、并行组合引擎、溯源与 CLI；唯一需要参与构建/安装的代码目录"),
+    ("src/molassembly/", "核心 Python 包", "数据模型、拼接几何、片段库、结构评估、SQLite 数据层、并行组合引擎、溯源与 CLI；唯一需要参与构建/安装的代码目录"),
     ("tests/", "pytest 测试", "200 个测试：单元/集成测试 + CSV 流水线 + 核心自动提取 + 碳位点/H 数键级规则 + 乙基过滤 + 混合单/双键 + 对称组合 + 中间态评估 + xTB 拼接过滤 + CLI 端到端；离线、使用 tmp_path"),
     ("scripts/", "可执行脚本（不随包安装）", "示例片段生成（make_examples）、性能基准（benchmark）、本报告生成（build_report）"),
     ("examples/", "示例数据", "10 个示例片段的 JSON/3D .mol、单/双片段核心组装配置；demo 与文档命令直接使用"),
@@ -360,23 +359,23 @@ FILE_PURPOSE: dict[str, str] = {
     ".gitignore": "忽略 Python 缓存、数据库/输出、.scratch、构建产物等",
     ".python-version": "Python 版本（3.11）",
     # molassembly 包
-    "molassembly/__init__.py": "包入口：版本号、对外导出数据模型公共类型",
-    "molassembly/__main__.py": "python -m molassembly 入口（转发 cli.main）",
-    "molassembly/models.py": "全模块共享数据模型与序列化：片段/位点/产物/评估结果/原子来源，AtomSource RLE 压缩、行级序列化",
-    "molassembly/config.py": "配置 dataclass：位点规则 SiteConfig、拼接 SpliceConfig、评估 AssessConfig、核心 CoreSpec、组合 AssemblyConfig；JSON 加载",
-    "molassembly/chem.py": "单步 3D 拼接原语：分子加载/3D 化、X-H 位点识别、proper rotation（修复镜像 bug）、二面角采样、成键删 H、原子索引映射",
-    "molassembly/fragments.py": "片段库 FragmentLibrary：从 SMILES/molblock/目录/JSON 构建、稳定 fragment_id、自动/显式位点、对称等价类、payload 序列化",
-    "molassembly/prep.py": "片段 3D 获取与两阶段优化：ETKDG 嵌入 -> 力场(MMFF94/UFF) -> 可选 xTB GFN2 半经验优化；外部 xtb 适配器、能量/版本元数据、失败回退",
-    "molassembly/pipeline.py": "CSV 片段提供流水线（状态机）：接收/校验/InChIKey 去重/3D 优化/入库；逐行状态持久化到 fragment_ingest_rows，支持增量批次、dry-run、overwrite",
-    "molassembly/core.py": "从片段库自动提取组合核心（无可用户 core CSV）：>=2 个 X-H 位点硬条件 + 多策略排序/打分，输出 assembly 配置",
-    "molassembly/symmetric.py": "对称组合模式：core 对称位点 + 两臂相同 fragment 的对称位点逐层生长，只枚举 C2 对称产物",
-    "molassembly/identity.py": "多语义分子唯一标识：InChI/InChIKey/canonical SMILES/去立体/去同位素/互变异构/RDKit MolHash/分子式；dedupe_key、identity_keys、same_molecule",
-    "molassembly/assess.py": "结构评估：化学有效性硬失败、位阻(vdW 接触比)、平面性(芳环平面/junction 二面角)、可合成性(SA_Score/PAINS/Brenk)、四维评分与可选 MMFF 局部松弛",
-    "molassembly/db.py": "SQLite 数据层：runs/fragments/products 三表、WAL、CRUD、批量插入、InChIKey 部分唯一索引去重、SMILES 兜底查重、lineage、stats、事务",
-    "molassembly/assembly.py": "逐层并行组合引擎：core 种子、Phase L/R 双侧扩张、任务分块与进程池、运行内/跨 run 去重、剪枝、worker 端 splice/assess、运行统计",
-    "molassembly/provenance.py": "片段级可追溯：AtomSource 合并、核心构建、装配链/原子溯源报告、回放重建与校验、SDF/CSV/JSONL/SVG 导出",
-    "molassembly/examples.py": "内置示例片段库（10 个 π-共轭构建模块）、默认 demo 配置、examples/ 目录生成",
-    "molassembly/cli.py": "命令行入口：init-db / fragments(import|build|list|show|delete|export|validate) / assembly run / products(...) / trace / export / stats / runs / identify / assess / dedupe / demo",
+    "src/molassembly/__init__.py": "包入口：版本号、对外导出数据模型公共类型",
+    "src/molassembly/__main__.py": "python -m molassembly 入口（转发 cli.main）",
+    "src/molassembly/models.py": "全模块共享数据模型与序列化：片段/位点/产物/评估结果/原子来源，AtomSource RLE 压缩、行级序列化",
+    "src/molassembly/config.py": "配置 dataclass：位点规则 SiteConfig、拼接 SpliceConfig、评估 AssessConfig、核心 CoreSpec、组合 AssemblyConfig；JSON 加载",
+    "src/molassembly/chem.py": "单步 3D 拼接原语：分子加载/3D 化、X-H 位点识别、proper rotation（修复镜像 bug）、二面角采样、成键删 H、原子索引映射",
+    "src/molassembly/fragments.py": "片段库 FragmentLibrary：从 SMILES/molblock/目录/JSON 构建、稳定 fragment_id、自动/显式位点、对称等价类、payload 序列化",
+    "src/molassembly/prep.py": "片段 3D 获取与两阶段优化：ETKDG 嵌入 -> 力场(MMFF94/UFF) -> 可选 xTB GFN2 半经验优化；外部 xtb 适配器、能量/版本元数据、失败回退",
+    "src/molassembly/pipeline.py": "CSV 片段提供流水线（状态机）：接收/校验/InChIKey 去重/3D 优化/入库；逐行状态持久化到 fragment_ingest_rows，支持增量批次、dry-run、overwrite",
+    "src/molassembly/core.py": "从片段库自动提取组合核心（无可用户 core CSV）：>=2 个 X-H 位点硬条件 + 多策略排序/打分，输出 assembly 配置",
+    "src/molassembly/symmetric.py": "对称组合模式：core 对称位点 + 两臂相同 fragment 的对称位点逐层生长，只枚举 C2 对称产物",
+    "src/molassembly/identity.py": "多语义分子唯一标识：InChI/InChIKey/canonical SMILES/去立体/去同位素/互变异构/RDKit MolHash/分子式；dedupe_key、identity_keys、same_molecule",
+    "src/molassembly/assess.py": "结构评估：化学有效性硬失败、位阻(vdW 接触比)、平面性(芳环平面/junction 二面角)、可合成性(SA_Score/PAINS/Brenk)、四维评分与可选 MMFF 局部松弛",
+    "src/molassembly/db.py": "SQLite 数据层：runs/fragments/products 三表、WAL、CRUD、批量插入、InChIKey 部分唯一索引去重、SMILES 兜底查重、lineage、stats、事务",
+    "src/molassembly/assembly.py": "逐层并行组合引擎：core 种子、Phase L/R 双侧扩张、任务分块与进程池、运行内/跨 run 去重、剪枝、worker 端 splice/assess、运行统计",
+    "src/molassembly/provenance.py": "片段级可追溯：AtomSource 合并、核心构建、装配链/原子溯源报告、回放重建与校验、SDF/CSV/JSONL/SVG 导出",
+    "src/molassembly/examples.py": "内置示例片段库（10 个 π-共轭构建模块）、默认 demo 配置、examples/ 目录生成",
+    "src/molassembly/cli.py": "命令行入口：init-db / fragments(import|build|list|show|delete|export|validate) / assembly run / products(...) / trace / export / stats / runs / identify / assess / dedupe / demo",
     # scripts
     "scripts/make_examples.py": "生成 examples/fragments/*.mol + fragments.json + assembly*.json（确定性 ETKDG）",
     "scripts/benchmark.py": "性能基准：splice/assess 微基准、1/2/4/8 进程扩展性、跨 worker 结果确定性校验、回放校验；输出 docs/04_benchmark_data.md/.json",
@@ -492,7 +491,7 @@ def gather_module_api() -> list[dict[str, Any]]:
         modules.append({
             "name": name,
             "purpose": purpose,
-            "file": f"molassembly/{name}.py",
+            "file": f"src/molassembly/{name}.py",
             "lines": len((ROOT / "molassembly" / f"{name}.py").read_text(encoding="utf-8").splitlines()),
             "module_doc": _first_line(mod.__doc__),
             "functions": funcs,
@@ -856,7 +855,7 @@ def chapter_entry(story: list[Any], commands: list[dict[str, Any]]) -> None:
         ["入口", "命令 / 调用", "说明"],
         ["console script（安装后）", "molassembly <subcommand> ...", "pyproject [project.scripts] -> molassembly.cli:main"],
         ["模块入口", "python -m molassembly.cli <subcommand> ...", "无需安装即可运行（仓库根目录）"],
-        ["包入口", "python -m molassembly <subcommand> ...", "molassembly/__main__.py 转发到 cli.main"],
+        ["包入口", "python -m molassembly <subcommand> ...", "src/molassembly/__main__.py 转发到 cli.main"],
         ["一键 demo", "python -m molassembly.cli demo --workdir demo_output --layers 2 --workers 8", "生成片段->组合->评估->去重->追溯回放->导出"],
         ["Python API（组合）", "run_assembly(db, library, config)", "library=FragmentLibrary；db=Database；config=AssemblyConfig"],
         ["Python API（片段）", "FragmentLibrary.from_json/from_directory/add_from_smiles", "构建片段库并入库"],
@@ -1248,7 +1247,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     import molassembly
 
     records = gather_files()
-    pkg_lines = sum(r["lines"] or 0 for r in records if r["path"].startswith("molassembly/") and r["suffix"] == ".py")
+    pkg_lines = sum(r["lines"] or 0 for r in records if r["path"].startswith("src/molassembly/") and r["suffix"] == ".py")
     test_lines = sum(r["lines"] or 0 for r in records if r["path"].startswith("tests/") and r["suffix"] == ".py")
     doc_lines = sum(r["lines"] or 0 for r in records if r["suffix"] == ".md")
     tests = gather_tests()

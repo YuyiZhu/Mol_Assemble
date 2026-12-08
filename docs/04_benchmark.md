@@ -42,7 +42,7 @@
 
 ## 3. 数据集与组合配置
 
-### 3.1 示例片段库（10 个，`molassembly/examples.py`）
+### 3.1 示例片段库（10 个，`src/molassembly/examples.py`）
 
 | fragment_id（示例） | 名称 | SMILES | 位点数（示例） |
 |---|---|---|---|

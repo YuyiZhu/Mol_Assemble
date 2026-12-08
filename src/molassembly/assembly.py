@@ -416,7 +416,7 @@ class _Runner:
             _worker_init(self._library_payload, self._worker_cfg)
         return self
 
-    def __exit__(self, exc_type, exc, tb) -> None:
+    def __exit__(self, _exc_type, _exc, _tb) -> None:
         if self._pool is not None:
             self._pool.shutdown(wait=True, cancel_futures=True)
             self._pool = None

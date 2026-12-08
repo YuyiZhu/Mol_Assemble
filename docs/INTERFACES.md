@@ -1,7 +1,7 @@
 # molassembly 内部接口契约（Lead 维护，teammate 只读）
 
 > 本文件定义模块边界、数据结构、函数签名与工程约定。所有 teammate 必须严格按本契约实现，
-> **不得修改 `molassembly/models.py`、`molassembly/config.py`、本文件**；确需变更请消息通知 Lead。
+> **不得修改 `src/molassembly/models.py`、`src/molassembly/config.py`、本文件**；确需变更请消息通知 Lead。
 > 文件所有权（写作用域）见各自任务卡片，禁止修改他人负责的文件。
 
 ## 0. 项目背景（一句话）
@@ -24,7 +24,7 @@
 - 数值必须是 JSON 可序列化（numpy 标量需转 `float`/`int`）。
 - 测试必须可离线、快速（单文件 < 30 s），用 `tmp_path`、不写项目目录外文件。
 
-## 2. 数据结构（`molassembly/models.py` 已实现，直接 import 使用）
+## 2. 数据结构（`src/molassembly/models.py` 已实现，直接 import 使用）
 
 ```python
 Status(str, Enum): PASS="pass" WARN="warn" REJECT="reject" INTERMEDIATE="intermediate" CORE="core"
@@ -68,7 +68,7 @@ InsertStats:     inserted:int, duplicates:int
 6. **开放位点**：`OpenSite` 描述当前可继续成键的 X–H 位点；端基片段封端后可无开放位点。
 7. **去重**：任何节点生成后先查本次运行内存集合，再（最终产物）查 DB `inchi_key` 唯一索引。
 
-## 4. `molassembly/assess.py`（owner: assess-engineer）
+## 4. `src/molassembly/assess.py`（owner: assess-engineer）
 
 ```python
 def assess_molecule(mol: Chem.Mol, config: AssessConfig | None = None, *,
@@ -112,7 +112,7 @@ def assess_molblock(molblock: str, config: AssessConfig | None = None, *,
 - 测试覆盖（`tests/test_assess.py`）：苯/联苯 → 合理 pass；构造严重原子重叠/五价碳 → reject；
   非平面环（如环己烷椅式）不因"非平面"误杀；芳香环共平面得高分；PAINS 分子出 flag；确定性；JSON 可序列化。
 
-## 5. `molassembly/db.py`（owner: db-engineer）
+## 5. `src/molassembly/db.py`（owner: db-engineer）
 
 ```python
 class Database:
@@ -178,15 +178,15 @@ SQLite 要求：
 
 ## 6. 其余模块（Lead 负责，teammate 可读不可写）
 
-- `molassembly/chem.py`：`load_mol`, `load_molblock`, `find_coupling_sites`, `splice_molecules`（返回 `SpliceResult`）。
-- `molassembly/fragments.py`：`FragmentLibrary`（目录/SMILES 构建、site 检测、对称性去重）。
-- `molassembly/provenance.py`：原子来源 RLE、种子构建、装配树、回放重建 `replay_product`、SDF/CSV 导出。
-- `molassembly/assembly.py`：Phase L/Phase R 逐层扩张、并行 worker、去重、评估、批量入库。
-- `molassembly/cli.py`：`python3 -m molassembly.cli <init-db|fragments|assemble|products|trace|export|stats|assess|dedupe|demo>`。
+- `src/molassembly/chem.py`：`load_mol`, `load_molblock`, `find_coupling_sites`, `splice_molecules`（返回 `SpliceResult`）。
+- `src/molassembly/fragments.py`：`FragmentLibrary`（目录/SMILES 构建、site 检测、对称性去重）。
+- `src/molassembly/provenance.py`：原子来源 RLE、种子构建、装配树、回放重建 `replay_product`、SDF/CSV 导出。
+- `src/molassembly/assembly.py`：Phase L/Phase R 逐层扩张、并行 worker、去重、评估、批量入库。
+- `src/molassembly/cli.py`：`python3 -m molassembly.cli <init-db|fragments|assemble|products|trace|export|stats|assess|dedupe|demo>`。
 
 ## 7. 协作方式
 
-1. 先读本文件 + `molassembly/models.py` + `molassembly/config.py`，再动手。
+1. 先读本文件 + `src/molassembly/models.py` + `src/molassembly/config.py`，再动手。
 2. 只写自己任务卡里的文件；完成后 `python3 -m pytest tests/<自己的测试> -q` 全绿。
 3. 用 `send_message` 给 `lead` 发一条**自包含**完成汇报：实现了什么、测试命令与结果、已知限制/风险、需要 Lead 注意的接口假设。
 4. 若被阻塞 >15 分钟，立刻消息 Lead，不要空转。
@@ -221,7 +221,7 @@ SQLite 要求：
 
 ## 9. v0.2.0 后续增量（Lead 维护）
 
-1. **多语义分子身份模块** `molassembly/identity.py`（新增，9 测试）：
+1. **多语义分子身份模块** `src/molassembly/identity.py`（新增，9 测试）：
    - `DEDUPE_MODES`：`inchi_key`（默认）/`inchi`（完整 InChI）/`smiles`（canonical isomeric）/
      `connectivity`（去立体+去同位素）/`tautomer`（TautomerEnumerator 归一）/`molhash_tautomer`（RDKit MolHash）/`formula`（仅预筛）。
    - API：`canonical_smiles / inchi_string(fixed_h=) / inchi_key / inchi_key_from_string / molhash /
@@ -233,7 +233,7 @@ SQLite 要求：
    assembly 对 InChIKey 为空（InChI 失败）的最终产物用 canonical SMILES 做跨 run 去重。
 3. **CLI 增量**：`identify`（多标识输出/`--mode`/`--compare-smiles|--compare-mol`/`--json`）；
    `fragments export --db --out [--ids]`（DB→fragments.json）；`fragments validate --db [--json] [--strict]`
-   （组分/3D/位点数/核心·内层·端基可用性）；包入口 `molassembly/__main__.py` 支持 `python -m molassembly`。
+   （组分/3D/位点数/核心·内层·端基可用性）；包入口 `src/molassembly/__main__.py` 支持 `python -m molassembly`。
 4. **原仓库清理**：预组合产物 `A_B_merged_180.mol` 已删除；原型源码/锁文件**不再随本项目分发**
    （上游 MIT 仓库可获取）；原仓库的两个输入片段保留在 `examples/original_repo/`，可直接
    `fragments import --dir examples/original_repo/` 导入。
@@ -243,18 +243,18 @@ SQLite 要求：
 
 ## 10. CSV 片段流水线 / 3D 获取 / 核心自动提取（v0.2.2 增量）
 
-1. **`molassembly/prep.py`（3D 获取 + 两阶段优化）**
+1. **`src/molassembly/prep.py`（3D 获取 + 两阶段优化）**
    - `prepare_from_smiles(smiles, PrepConfig, *, seed=None) -> PrepResult`：ETKDG 3D + 力场（MMFF94/UFF）+ 可选 xTB；
    - `prepare_many(smiles_list, PrepConfig, *, progress=None) -> list[PrepResult]`：按 `n_workers` 进程池并行；
    - `optimize_with_ff` / `optimize_with_xtb` / `xtb_available` / `xtb_version`；
    - `PrepResult`：`ok/smiles/inchi_key/molblock/formula/method/ff/ff_energy/xtb_energy/xtb_version/error/props`，`metadata()` 写入 `FragmentSpec.props["prep"]`；
    - xTB 为外部可选程序；`require_xtb=False`（默认）失败回退力场，`True` 则该片段失败。
-2. **`molassembly/pipeline.py`（CSV 增量导入状态机）**
+2. **`src/molassembly/pipeline.py`（CSV 增量导入状态机）**
    - 状态：`RECEIVED -> VALIDATED -> {DUPLICATE | PREPARING -> READY | SKIPPED | FAILED}`；`FAILED` 为终态；`TRANSITIONS` 显式声明；
    - `FragmentIngestor(db, IngestConfig, library=None).run(csv_path)`、`ingest_csv(...)`、`read_smiles_csv(...)`、`IngestReport`；
    - 去重键 = 完整标准 InChIKey；先查 DB（`existing_fragment_inchi_keys`）再查本批次；`overwrite=True` 时刷新已有片段的 3D/props；
    - 每行状态与 history 持久化到 `fragment_ingest_rows`；每次导入复用 `runs`（`config.kind="fragment_ingest"`）。
-3. **`molassembly/core.py`（无 core CSV 时自动提取核心）**
+3. **`src/molassembly/core.py`（无 core CSV 时自动提取核心）**
    - 硬条件：`len(fragment.sites) >= 2`；
    - 策略：`auto/most-sites/most-rings/smallest/name:<子串>/fragment:<id>`；`rank_core_candidates` / `pick_core` / `build_core_config` / `write_core_config`；
    - 自动核心当前为**单片段核心**；两片段核心仍用 `CoreSpec(units=[id1,id2], joins=[(site_i,site_j)])` 手动配置。

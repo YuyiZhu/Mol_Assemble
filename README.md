@@ -46,10 +46,10 @@
 
 | # | 改进 | 原型的问题 | 新系统实现 | 模块 / 文档 |
 |---|---|---|---|---|
-| 1 | **轻量数据库 + 增删改查 + 去重** | 单文件输出、无分子身份、重复覆盖 | SQLite（WAL）`runs/fragments/products` 三表；完整 CRUD、过滤/分页/lineage/统计；最终产物以完整 InChIKey 全局唯一去重（部分唯一索引），中间态保留用于回放 | `molassembly/db.py`；[02 §2](docs/02_improvement_plan.md#2-需求-1轻量数据库与去重sqlite) |
-| 2 | **结构合理性 / 可合成性判断** | 只有 `SanitizeMol` | 硬性失败（sanitize/不连通/价态/禁用元素/自由基/电荷/severe clash）→ `reject`；validity/steric/planarity/synth 四维指标与评分 → `pass/warn`；位阻用 vdW 接触比、平面性用芳环平面拟合/连接二面角、可合成性用 SA Score + PAINS/Brenk + 小环/未定义手性；可选 MMFF 局部松弛 | `molassembly/assess.py`；[02 §3](docs/02_improvement_plan.md#3-需求-2结构合理性--可合成性--位阻--平面性评估) |
-| 3 | **高效并行组合** | 单线程、一次一对、无枚举 | core 种子（1 或 2 个片段）→ **Phase L / Phase R** 双侧逐层扩张；按 parent 分块、`ProcessPoolExecutor` 并行 splice/assess；运行内 `(InChIKey, 开放位点签名)` 内存去重 + DB 去重；`--max-products`/`--max-states` 剪枝 | `molassembly/assembly.py`、`chem.py`、`fragments.py`；[02 §4](docs/02_improvement_plan.md#4-需求-3高效并行组合架构) |
-| 4 | **每个片段可追溯** | 合并/删 H 后索引不可恢复 | 原子级 `AtomSource`（产物原子 → 片段/片段内原子）+ RLE 压缩；装配树 `parent_id/kind/layer/depth_l/depth_r/fragment_id/junction`；`replay_product` 从核心重放全部拼接并校验 InChIKey；SDF/CSV/JSONL 导出与按片段着色可视化 | `molassembly/provenance.py`、`models.py`；[02 §5](docs/02_improvement_plan.md#5-需求-4片段级可追溯模型) |
+| 1 | **轻量数据库 + 增删改查 + 去重** | 单文件输出、无分子身份、重复覆盖 | SQLite（WAL）`runs/fragments/products` 三表；完整 CRUD、过滤/分页/lineage/统计；最终产物以完整 InChIKey 全局唯一去重（部分唯一索引），中间态保留用于回放 | `src/molassembly/db.py`；[02 §2](docs/02_improvement_plan.md#2-需求-1轻量数据库与去重sqlite) |
+| 2 | **结构合理性 / 可合成性判断** | 只有 `SanitizeMol` | 硬性失败（sanitize/不连通/价态/禁用元素/自由基/电荷/severe clash）→ `reject`；validity/steric/planarity/synth 四维指标与评分 → `pass/warn`；位阻用 vdW 接触比、平面性用芳环平面拟合/连接二面角、可合成性用 SA Score + PAINS/Brenk + 小环/未定义手性；可选 MMFF 局部松弛 | `src/molassembly/assess.py`；[02 §3](docs/02_improvement_plan.md#3-需求-2结构合理性--可合成性--位阻--平面性评估) |
+| 3 | **高效并行组合** | 单线程、一次一对、无枚举 | core 种子（1 或 2 个片段）→ **Phase L / Phase R** 双侧逐层扩张；按 parent 分块、`ProcessPoolExecutor` 并行 splice/assess；运行内 `(InChIKey, 开放位点签名)` 内存去重 + DB 去重；`--max-products`/`--max-states` 剪枝 | `src/molassembly/assembly.py`、`chem.py`、`fragments.py`；[02 §4](docs/02_improvement_plan.md#4-需求-3高效并行组合架构) |
+| 4 | **每个片段可追溯** | 合并/删 H 后索引不可恢复 | 原子级 `AtomSource`（产物原子 → 片段/片段内原子）+ RLE 压缩；装配树 `parent_id/kind/layer/depth_l/depth_r/fragment_id/junction`；`replay_product` 从核心重放全部拼接并校验 InChIKey；SDF/CSV/JSONL 导出与按片段着色可视化 | `src/molassembly/provenance.py`、`models.py`；[02 §5](docs/02_improvement_plan.md#5-需求-4片段级可追溯模型) |
 
 此外，单步拼接原语本身也做了增强：
 
@@ -124,66 +124,44 @@
 
 ```
 molecule_assemble/
-├── README.md                     # 本文件
-├── pyproject.toml                # 项目配置（console script: molassembly）
-├── LICENSE                       # MIT
+├── README.md                    # 项目介绍、安装、快速开始
+├── pyproject.toml               # src-layout 打包、pytest 与 console script 配置
+├── src/
+│   ├── main.py                  # 应用入口（包装 molassembly.cli）
+│   └── src/molassembly/             # 业务包
+│       ├── cli.py               # 命令行入口
+│       ├── control.py           # ControlFileRunner：JSON 控制文件运行器
+│       ├── export.py            # ProductExporter：从 DB 按需导出 SDF/CSV/PNG
+│       ├── assembly.py          # 普通双侧逐层组合引擎
+│       ├── symmetric.py         # 对称组合模式 + AutoCoreSelector
+│       ├── pipeline.py          # CSV 片段导入状态机
+│       ├── core.py              # 核心候选提取
+│       ├── db.py                # SQLite 持久化/CRUD/去重
+│       ├── provenance.py        # 组合树、逐原子来源、回放校验
+│       ├── chem.py              # 3D 拼接、位点、键级规则
+│       ├── assess.py            # 结构评估与评分
+│       ├── fragments.py         # 片段库
+│       ├── prep.py              # ETKDG/力场/xTB 3D 获取
+│       ├── models.py / config.py / identity.py
+│       └── __init__.py / __main__.py
+├── controls/                    # JSON 控制文件与字段说明
+├── scripts/                     # 开发/部署/辅助脚本
+│   ├── dev.sh                   # 创建 venv、安装、跑测试
+│   ├── deploy.sh                # 构建 bundle 并传输到服务器
+│   ├── run_assembly_from_control.py
+│   ├── export_products.py
+│   ├── make_examples.py / benchmark.py / build_report.py
 ├── docs/
-│   ├── INTERFACES.md             # 模块接口契约（权威）
-│   ├── 01_repo_analysis.md       # 原始仓库分析 + 代码级问题清单
-│   ├── 02_improvement_plan.md    # 改进方案（DB/评估/并行/溯源）
-│   ├── 03_usage.md               # 详细使用指南
-│   ├── 04_benchmark.md           # 性能基准（方法学 + 实测）
-│   ├── 05_molecule_identity.md   # 多套分子唯一标识方案（调研 + 本项目落地）
-│   ├── 06_csv_pipeline.md        # CSV 片段提供流水线 / 3D 优化 / 核心自动提取
-│   ├── molassembly_技术报告.pdf  # 项目技术报告（PDF，由 scripts/build_report.py 生成）
-│   └── （04_benchmark_data.md / .json 由 scripts/benchmark.py 生成）
-├── molassembly/
-│   ├── __init__.py               # 包入口/版本
-│   ├── models.py                 # 数据模型 + 序列化（AtomSource RLE 等）
-│   ├── config.py                 # 全部配置 dataclass + JSON 加载
-│   ├── chem.py                   # 单步 3D 拼接原语、位点识别、旋转/原子映射
-│   ├── fragments.py              # 片段库 FragmentLibrary
-│   ├── assess.py                 # 结构评估
-│   ├── db.py                     # SQLite 数据库层
-│   ├── assembly.py               # core 逐层扩张 / Phase L·R / 并行
-│   ├── provenance.py             # 原子来源 / 装配树 / 回放 / 导出
-│   ├── identity.py               # 多套唯一标识 / 多语义去重键（InChI/InChIKey/SMILES/连通性/互变异构/MolHash）
-│   ├── prep.py                   # 片段 3D 获取/两阶段优化（ETKDG + 力场 + 可选 xTB GFN2）
-│   ├── pipeline.py               # CSV 片段增量导入状态机 + 片段去重 + 3D 获取
-│   ├── core.py                   # 从片段库自动提取/推荐核心（core suggest/extract）
-│   ├── examples.py               # 示例片段库与示例配置生成
-│   ├── cli.py                    # 命令行入口
-│   └── __main__.py               # `python -m molassembly` 入口（等价 cli）
-├── tests/
-│   ├── conftest.py               # 共享 fixture（SMILES → 3D 显式 H 分子）
-│   ├── test_chem.py
-│   ├── test_fragments.py
-│   ├── test_db.py
-│   ├── test_assess.py
-│   ├── test_assembly.py
-│   ├── test_provenance.py
-│   ├── test_config.py
-│   ├── test_identity.py
-│   ├── test_original_repo.py
-│   ├── test_prep.py
-│   ├── test_pipeline.py
-│   ├── test_core.py
-│   └── test_cli.py
-├── examples/                     # 示例片段库（由 demo / scripts/make_examples.py 生成）
-│   ├── fragments/                # 10 个示例片段 .mol（苯/吡啶/噻吩/呋喃…）
-│   ├── fragments.json            # 片段库 JSON（3D molblock + 位点元数据）
-│   ├── fragments.csv             # 8 片段示例 CSV（name,smiles；CSV 流水线输入）
-│   ├── fragments_batch2.csv      # 第二批 CSV：1 重复 + 2 新片段（跨批去重演示）
-│   ├── assembly.json             # 单片段核心示例配置（layers=2）
-│   └── assembly_two_unit_core.json  # 两片段核心示例配置（layers=1）
-├── scripts/
-│   ├── make_examples.py          # 生成 examples/ 示例片段与配置
-│   ├── benchmark.py              # 性能基准（微基准/并行扩展性/确定性；输出 docs/04_benchmark_data.md）
-│   └── build_report.py           # 生成 docs/molassembly_技术报告.pdf（技术报告）
-└── examples/original_repo/       # 原仓库输入片段（示例数据；原型源码不再内置）
-    ├── mol.mol                   # 原仓库输入片段 A：苯 C6H6
-    └── chain.mol                 # 原仓库输入片段 B：链状醚 C7H16O3
+│   ├── architecture.md          # 架构说明（分层/数据流/扩展点）
+│   ├── INTERFACES.md            # 模块接口契约
+│   ├── 01_repo_analysis.md … 06_csv_pipeline.md
+│   └── molassembly_技术报告.pdf
+├── tests/                       # pytest 单元/集成测试
+├── examples/                    # 示例片段与配置
+└── runs/                        # 运行输出（gitignore；DB/导出文件）
 ```
+
+> `tests/` 中部分测试文件随对应模块交付；`examples/` 可随时用 `python3 scripts/make_examples.py` 重建。以仓库实际文件为准。架构细节见 [docs/architecture.md](docs/architecture.md)。
 
 > `tests/` 中部分测试文件随对应模块交付；`examples/` 可随时用 `python3 scripts/make_examples.py` 重建。以仓库实际文件为准。
 
@@ -209,9 +187,10 @@ python3 -c "import rdkit, numpy; print('rdkit', rdkit.__version__)"
 ```bash
 cd molecule_assemble
 
-# 方式 A：直接从源码目录运行（推荐，无需安装）
-python3 -m molassembly.cli --help
-python3 -m molassembly --help      # 等价入口（较短的模块入口）
+# 方式 A：从源码目录运行（无需安装；src-layout）
+PYTHONPATH=src python3 -m molassembly.cli --help
+PYTHONPATH=src python3 -m molassembly --help   # 等价入口
+PYTHONPATH=src python3 src/main.py --help     # 入口包装
 
 # 方式 B：以可编辑模式安装（获得 `molassembly` 命令入口；--no-deps 避免联网解析依赖）
 python3 -m pip install -e . --no-deps
@@ -535,7 +514,7 @@ with Database("demo_output/molassembly.db") as db:
 
 ## 配置字段说明
 
-配置为纯 dataclass（`molassembly/config.py`），可由 JSON 加载（`load_assembly_config`），未知字段忽略，所有生效配置会写入 `runs.config_json` 以便复现。完整字段表见 [02 §6](docs/02_improvement_plan.md#6-配置参考molassemblyconfigpy已实现)。
+配置为纯 dataclass（`src/molassembly/config.py`），可由 JSON 加载（`load_assembly_config`），未知字段忽略，所有生效配置会写入 `runs.config_json` 以便复现。完整字段表见 [02 §6](docs/02_improvement_plan.md#6-配置参考molassemblyconfigpy已实现)。
 
 | 配置组 | 关键字段（默认） | 说明 |
 |---|---|---|
@@ -633,6 +612,8 @@ python3 scripts/benchmark.py --out docs/04_benchmark_data.md
 ---
 
 ## 文档索引
+
+- [docs/architecture.md](docs/architecture.md) —— 架构/分层/数据流/扩展点（新人先读）
 
 | 文档 | 内容 |
 |---|---|
