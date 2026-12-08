@@ -27,7 +27,7 @@ import numpy as np
 from rdkit import Chem
 
 from . import assess, chem, provenance
-from .config import AssemblyConfig, CoreSpec, config_to_dict
+from .config import AssemblyConfig, CoreSpec, SpliceConfig, config_to_dict
 from .db import Database
 from .fragments import FragmentLibrary
 from .models import (
@@ -647,3 +647,101 @@ def run_symmetric_assembly(
         except Exception:
             pass
         return result
+
+
+def find_auto_symmetric_cores(
+    library: FragmentLibrary,
+    *,
+    types: tuple[str, ...] = ("single", "double"),
+    max_per_type: int = 1,
+) -> list[CoreSpec]:
+    """从片段库自动挑选对称 core（单片段 / 双片段）。
+
+    - single: 片段内有两个 symmetry_rank 相同的位点；
+    - double: 两个相同 fragment 通过位点 join，且 build_core 的两个开放位点对称。
+    `types` 可只含 "single" 或 "double"。
+    """
+    cores: list[CoreSpec] = []
+    frags = list(library)
+    if "single" in types:
+        singles: list[tuple[float, CoreSpec]] = []
+        for frag in frags:
+            groups: dict[tuple[int, int], list[tuple[int, SiteSpec]]] = defaultdict(list)
+            for idx, site in enumerate(frag.sites):
+                groups[(site.symmetry_rank, site.h_count)].append((idx, site))
+            best: tuple[float, list[int]] | None = None
+            frag_mol = chem.load_molblock(frag.molblock)
+            for key in sorted(groups):
+                items = sorted(groups[key], key=lambda item: item[0])
+                for i in range(len(items)):
+                    for j in range(i + 1, len(items)):
+                        if items[i][1].atom_idx == items[j][1].atom_idx:
+                            continue
+                        d = _distance(frag_mol, items[i][1].atom_idx, items[j][1].atom_idx)
+                        cand = (d, [items[i][0], items[j][0]])
+                        if best is None or cand[0] > best[0]:
+                            best = cand
+            if best is None:
+                continue
+            core = CoreSpec(
+                core_id=f"auto-single-{frag.fragment_id}",
+                units=[frag.fragment_id],
+                open_sites=best[1],
+            )
+            try:
+                seed = provenance.build_core(core, library, SpliceConfig())
+            except Exception:
+                continue
+            if seed.ok and seed.mol is not None and _symmetric_open_pair(seed.mol, seed.open_sites):
+                singles.append((best[0], core))
+        singles.sort(key=lambda item: -item[0])
+        cores.extend(core for _, core in singles[:max_per_type])
+
+    if "double" in types:
+        doubles: list[tuple[float, CoreSpec]] = []
+        for frag in frags:
+            if len(frag.sites) < 2:
+                continue
+            n = len(frag.sites)
+            found = False
+            for i in range(n):
+                for j in range(i, n):
+                    probe_core = CoreSpec(
+                        core_id=f"auto-double-{frag.fragment_id}-{i}-{j}",
+                        units=[frag.fragment_id, frag.fragment_id],
+                        joins=[(i, j)],
+                    )
+                    try:
+                        probe = provenance.build_core(probe_core, library, SpliceConfig())
+                    except Exception:
+                        continue
+                    if not probe.ok or probe.mol is None:
+                        continue
+                    groups2: dict[tuple[int, int], list[tuple[int, SiteSpec]]] = defaultdict(list)
+                    for idx, site in enumerate(probe.available_sites):
+                        groups2[(site.symmetry_rank, site.h_count)].append((idx, site))
+                    for key in sorted(groups2):
+                        items = sorted(groups2[key], key=lambda item: item[0])
+                        for a in range(len(items)):
+                            for b in range(a + 1, len(items)):
+                                if items[a][1].atom_idx == items[b][1].atom_idx:
+                                    continue
+                                trial = replace(probe_core, open_sites=[items[a][0], items[b][0]])
+                                try:
+                                    seed = provenance.build_core(trial, library, SpliceConfig())
+                                except Exception:
+                                    continue
+                                if seed.ok and seed.mol is not None and _symmetric_open_pair(seed.mol, seed.open_sites):
+                                    dist = _distance(probe.mol, items[a][1].atom_idx, items[b][1].atom_idx)
+                                    doubles.append((dist, trial))
+                                    found = True
+                                    break
+                            if found:
+                                break
+                        if found:
+                            break
+                    if found:
+                        break
+        doubles.sort(key=lambda item: -item[0])
+        cores.extend(core for _, core in doubles[:max_per_type])
+    return cores

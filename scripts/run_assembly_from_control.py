@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 # 允许直接 `python3 scripts/run_assembly_from_control.py ...` 运行
@@ -31,6 +32,7 @@ from molassembly.assembly import run_assembly
 from molassembly.config import assembly_config_from_dict
 from molassembly.db import Database
 from molassembly.fragments import FragmentLibrary
+from molassembly.symmetric import find_auto_symmetric_cores
 
 
 def _resolve(path: str | None) -> Path | None:
@@ -143,19 +145,47 @@ def main() -> int:
             dst.upsert_fragment(frag)
             imported.append(fid)
         library = FragmentLibrary(list(dst.list_fragments(limit=None)))
-        result = run_assembly(dst, library, cfg)
-        if not result.ok:
-            print(f"组合失败：{result.error}", file=sys.stderr)
-            return 1
-        products = [p for p in dst.list_products(kind="product", limit=None)
-                    if p.run_id == result.run_id]
+        auto = control.get("auto_core")
+        run_ids: list[str] = []
+        auto_cores = []
+        if auto:
+            types = tuple(auto.get("types", ["single", "double"])) if isinstance(auto, dict) else ("single", "double")
+            max_per_type = int(auto.get("max_per_type", 1)) if isinstance(auto, dict) else 1
+            auto_cores = find_auto_symmetric_cores(library, types=types, max_per_type=max_per_type)
+            if not auto_cores:
+                print("auto_core 未从片段库找到对称 core", file=sys.stderr)
+                return 1
+            print("auto cores:")
+            for core in auto_cores:
+                print(f"  {core.core_id} units={core.units} joins={core.joins} open_sites={core.open_sites}")
+            for core in auto_cores:
+                run_cfg = replace(cfg, core=core)
+                if control.get("run_id"):
+                    run_cfg.run_id = f"{control['run_id']}-{core.core_id}"
+                result = run_assembly(dst, library, run_cfg)
+                print(f"  run {core.core_id}: ok={result.ok} error={result.error} run_id={result.run_id} "
+                      f"products={result.stats.get('final_products')}")
+                if not result.ok:
+                    print(f"组合失败（{core.core_id}）：{result.error}", file=sys.stderr)
+                    return 1
+                run_ids.append(result.run_id)
+            products = [p for p in dst.list_products(kind="product", limit=None)
+                        if p.run_id in set(run_ids)]
+        else:
+            result = run_assembly(dst, library, cfg)
+            if not result.ok:
+                print(f"组合失败：{result.error}", file=sys.stderr)
+                return 1
+            run_ids = [result.run_id]
+            products = [p for p in dst.list_products(kind="product", limit=None)
+                        if p.run_id == result.run_id]
         statuses = {}
         for p in products:
             statuses[p.status] = statuses.get(p.status, 0) + 1
         verifications = [provenance.verify_provenance(dst, library, p.product_id) for p in products]
         verify_ok = sum(1 for v in verifications if v.get("ok"))
         print(f"control: {control_path}")
-        print(f"run_id: {result.run_id}")
+        print(f"run_id(s): {run_ids}")
         print(f"db: {target_db_path}")
         print(f"imported fragments: {imported}")
         print(f"products: {len(products)}  statuses: {statuses}")
@@ -163,9 +193,8 @@ def main() -> int:
         for p in products:
             print(f"  #{p.product_id} {p.status} {p.formula} MW={p.mw:.2f} bond_type={p.bond_type} "
                   f"InChIKey={p.inchi_key}")
-        print("stats:", json.dumps({k: result.stats.get(k) for k in
-                                    ("symmetric", "splice_jobs", "final_products", "elapsed_sec")},
-                                   ensure_ascii=False))
+        print("stats:", json.dumps({"run_ids": run_ids, "products": len(products),
+                                    "auto_cores": [c.core_id for c in auto_cores]}, ensure_ascii=False))
         _export_products(products, control.get("output") or {})
         return 0 if verify_ok == len(products) else 1
     finally:
