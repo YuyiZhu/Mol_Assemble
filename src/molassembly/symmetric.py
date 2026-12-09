@@ -12,7 +12,7 @@
   （attach pair）；非末端层再选两个对称的 growth 位点，供下一层继续。
 * 组装：先沿左臂逐层 splice，再沿右臂逐层 splice；节点按顺序写入 DB，
   现有 `verify_provenance` 可直接回放校验。
-* 当前不支持与 xtb_filter 同时启用（避免静默违反每步 xTB 检查）。
+* 支持 xtb_filter：每层左右 splice 后分别做 xTB 优化和连接位点二面角检查。
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ import numpy as np
 from rdkit import Chem
 
 from . import assess, chem, provenance
-from .config import AssemblyConfig, CoreSpec, SpliceConfig, config_to_dict
+from .config import AssemblyConfig, CoreSpec, PrepConfig, SpliceConfig, config_to_dict
 from .db import Database
 from .fragments import FragmentLibrary
 from .models import (
@@ -251,6 +251,50 @@ def _core_site_h_count(mol: Chem.Mol, site: OpenSite) -> int:
     return sum(1 for nb in atom.GetNeighbors() if nb.GetAtomicNum() == 1)
 
 
+def _filter_splice_with_xtb(
+    mol: Chem.Mol,
+    junction: object,
+    config: AssemblyConfig,
+    counters: dict,
+) -> Chem.Mol | None:
+    """对一次 splice 后的完整分子做 xTB 优化，并检查该新键的二面角。
+
+    对称模式里左/右臂是独立片段副本；每层左右各自 splice 后都调用本函数，
+    从而等价于“成对过滤”：任一侧 xTB 失败或二面角超阈值，该分支丢弃。
+    返回优化后的分子；失败/拒绝返回 None。
+    """
+    from . import prep as prep_mod
+
+    xtb_cfg = config.xtb_filter
+    prep_cfg = PrepConfig(
+        method="xtb",
+        xtb_bin=str(xtb_cfg.xtb_bin),
+        xtb_gfn=str(xtb_cfg.gfn),
+        xtb_timeout_sec=float(xtb_cfg.timeout_sec),
+        require_xtb=True,
+    )
+    opt_mol, _energy, _version, error = prep_mod.optimize_with_xtb(mol, prep_cfg)
+    if opt_mol is None:
+        counters["xtb_fail"] += 1
+        logger.warning("symmetric xTB 优化失败，丢弃分支：%s", error)
+        return None
+    angle = None
+    definition = "unavailable"
+    if junction is not None:
+        angle, definition = chem.junction_dihedral(
+            opt_mol, int(junction.parent_atom), int(junction.fragment_atom)
+        )
+    if angle is not None and angle > float(xtb_cfg.max_dihedral_deg):
+        counters["xtb_rejected"] += 1
+        logger.debug(
+            "symmetric xTB 二面角超阈值：%.2f > %.2f (%s)",
+            angle, float(xtb_cfg.max_dihedral_deg), definition,
+        )
+        return None
+    counters["xtb_opt"] += 1
+    return opt_mol
+
+
 def _record_arm(
     *,
     run_id: str,
@@ -343,6 +387,11 @@ def _build_for_plan(
         sources = provenance.merge_atom_sources(sources, layer.fragment_id, splice)
         mol = splice.mol
         last_junction = splice.junction
+        if config.xtb_filter.enabled:
+            filtered = _filter_splice_with_xtb(mol, last_junction, config, counters)
+            if filtered is None:
+                return []
+            mol = filtered
         # 左臂删除 H 后原子索引会前移；右侧 core 位点需要同步映射
         right_parent_atom = int(splice.merged_to_final.get(right_parent_atom, right_parent_atom))
         right_parent_h = int(splice.merged_to_final.get(right_parent_h, right_parent_h))
@@ -397,6 +446,11 @@ def _build_for_plan(
         sources = provenance.merge_atom_sources(sources, layer.fragment_id, splice)
         mol = splice.mol
         last_junction = splice.junction
+        if config.xtb_filter.enabled:
+            filtered = _filter_splice_with_xtb(mol, last_junction, config, counters)
+            if filtered is None:
+                return []
+            mol = filtered
         grow = None
         if layer.growth is not None:
             g = layer.growth[1]
@@ -520,6 +574,9 @@ def run_symmetric_assembly(
         "missing_identity": 0,
         "rejected": 0,
         "assessed": 0,
+        "xtb_opt": 0,
+        "xtb_rejected": 0,
+        "xtb_fail": 0,
         "inserted": {"core": 0, "arm": 0, "product": 0},
         "duplicates": {"core": 0, "arm": 0, "product": 0},
         "truncated": False,
@@ -535,6 +592,9 @@ def run_symmetric_assembly(
         "splice_fail": 0,
         "assessed": 0,
         "rejected": 0,
+        "xtb_opt": 0,
+        "xtb_rejected": 0,
+        "xtb_fail": 0,
         "inserted": {"core": 0, "arm": 0, "product": 0},
         "duplicates": {"core": 0, "arm": 0, "product": 0},
         "final_ids": [],
@@ -543,7 +603,13 @@ def run_symmetric_assembly(
     result.run_id = run_id
     try:
         if config.xtb_filter.enabled:
-            raise ValueError("symmetric 模式当前不支持同时启用 xtb_filter")
+            from . import prep as prep_mod
+
+            if not prep_mod.xtb_available(config.xtb_filter.xtb_bin):
+                raise ValueError(
+                    "xtb_filter 已启用，但 xTB 不可用："
+                    f"{config.xtb_filter.xtb_bin!r}（请安装 xTB 或关闭 xtb_filter）"
+                )
         if not library:
             raise ValueError("片段库为空")
         if config.layers <= 0:

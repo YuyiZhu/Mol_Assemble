@@ -342,7 +342,7 @@ def render_tree(records: list[dict[str, Any]], max_children: int = 200) -> str:
 # --------------------------------------------------------------------------- #
 FOLDER_PURPOSE: list[tuple[str, str, str]] = [
     ("src/molassembly/", "核心 Python 包", "数据模型、拼接几何、片段库、结构评估、SQLite 数据层、并行组合引擎、溯源与 CLI；唯一需要参与构建/安装的代码目录"),
-    ("tests/", "pytest 测试", "202 个测试：单元/集成测试 + CSV 流水线 + 核心自动提取 + 碳位点/H 数键级规则 + 乙基过滤 + 混合单/双键 + 对称组合 + 中间态评估 + xTB 拼接过滤 + CLI 端到端；离线、使用 tmp_path"),
+    ("tests/", "pytest 测试", "204 个测试：单元/集成测试 + CSV 流水线 + 核心自动提取 + 碳位点/H 数键级规则 + 乙基过滤 + 混合单/双键 + 对称组合 + 中间态评估 + xTB 拼接过滤 + CLI 端到端；离线、使用 tmp_path"),
     ("scripts/", "可执行脚本（不随包安装）", "示例片段生成（make_examples）、性能基准（benchmark）、本报告生成（build_report）"),
     ("examples/", "示例数据", "10 个示例片段的 JSON/3D .mol、单/双片段核心组装配置；demo 与文档命令直接使用"),
     ("examples/fragments/", "示例片段 3D 结构", "10 个 V2000 molblock 文件，文件名 = fragment_id.mol"),

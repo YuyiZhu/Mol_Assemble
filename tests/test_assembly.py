@@ -613,3 +613,49 @@ def test_symmetric_two_unit_core(small_lib, tmp_path):
         assert provenance.verify_provenance(db, small_lib, products[0].product_id)["ok"]
     finally:
         db.close()
+
+
+def test_symmetric_xtb_paired_filter_accept_and_reject(small_lib, tmp_path, monkeypatch):
+    """对称模式每层左右 splice 后都做 xTB 优化+二面角过滤。"""
+    from rdkit import Chem
+    from molassembly import prep
+    from molassembly.config import XtbFilterConfig
+
+    bz = next(f for f in small_lib if f.name == "苯")
+    monkeypatch.setattr(prep, "xtb_available", lambda _bin: True)
+    monkeypatch.setattr(
+        prep,
+        "optimize_with_xtb",
+        lambda mol, cfg: (Chem.Mol(mol), 0.0, "fake", ""),
+    )
+
+    def run(threshold: float):
+        db = Database(tmp_path / f"sym_xtb_{threshold}.db")
+        try:
+            db.upsert_fragment(bz)
+            cfg = AssemblyConfig(
+                core=CoreSpec(core_id="bz", units=[bz.fragment_id]),
+                layers=1,
+                fragment_ids=[bz.fragment_id],
+                symmetric=True,
+                n_workers=1,
+                xtb_filter=XtbFilterConfig(
+                    enabled=True, xtb_bin="fake-xtb", max_dihedral_deg=threshold
+                ),
+            )
+            result = run_assembly(db, small_lib, cfg)
+            return result, db.list_products(kind="product", limit=None)
+        finally:
+            db.close()
+
+    accepted, products = run(90.0)
+    assert accepted.ok, accepted.error
+    assert accepted.stats["xtb_opt"] > 0
+    assert accepted.stats["xtb_rejected"] == 0
+    assert products
+
+    rejected, products = run(-1.0)
+    assert rejected.ok, rejected.error
+    assert rejected.stats["xtb_rejected"] > 0
+    assert rejected.stats["final_products"] == 0
+    assert not products

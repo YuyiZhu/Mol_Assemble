@@ -21,7 +21,6 @@ import argparse
 import csv
 import json
 import sys
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 

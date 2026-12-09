@@ -145,7 +145,6 @@ class ControlFileRunner:
         db = Database(self.source_db)
         try:
             report = FragmentIngestor(db, config).run(self.input_csv)
-            summary = report.summary()
             return {
                 "run_id": report.run_id,
                 "n_rows": report.n_rows,
