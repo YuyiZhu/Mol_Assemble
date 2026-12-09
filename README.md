@@ -337,7 +337,7 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 4. 按 `layers` / `symmetric` / caps 运行组合；
 5. 最终产物写入 `prod_db` 的 `products` 表；默认不生成 CSV/SDF/PNG。
 
-### 顶层参数
+### 控制文件顶层参数
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
@@ -407,7 +407,15 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 | `splice` | 默认 | 拼接几何参数 |
 | `xtb_filter` | 关闭 | 每步 xTB 优化 + 二面角过滤 |
 
-> 对称模式与 `xtb_filter` 暂不能同时启用；全片段两层组合增长极快，务必设置 caps 或只选片段子集。
+> **为什么对称模式暂不能与 `xtb_filter` 同时启用？**
+> 普通组合的 xTB 过滤在 `assembly.py` 的 worker 内实现：每次 splice 后调用
+> `prep.optimize_with_xtb()` 并检查新键二面角。对称模式使用独立的
+> `symmetric.py` 组装器，左右臂是独立片段副本，每层需要成对拼接左右两侧；
+> 目前它还没有实现“成对 xTB 优化 + 两侧二面角检查”的路径，因此会显式报错，
+> 避免静默忽略用户要求的每步 xTB 检查。这是**实现缺口**，不是化学上不兼容；
+> 需要时可以扩展为每层左右各优化一次，任一侧超阈值则丢弃该分支。
+>
+> 全片段两层组合增长极快，务必设置 caps 或只选片段子集。
 
 ### 组合后导出
 
