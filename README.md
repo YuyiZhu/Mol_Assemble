@@ -13,6 +13,7 @@
 - [相对原型的 4 大改进](#相对原型的-4-大改进)
 - [组合语义](#组合语义)
 - [系统架构](#系统架构)
+- [数据库结构](#数据库结构)
 - [目录结构](#目录结构)
 - [快速开始](#快速开始)
 - [Python API 快速示例](#python-api-快速示例)
@@ -117,6 +118,165 @@
                                   │ export_sdf / export_csv / export_jsonl    │
                                   └──────────────────────────────────────────┘
 ```
+
+---
+
+## 数据库结构
+
+项目使用 **SQLite** 持久化片段、组合树和最终产物。一个 `.db` 文件可以存放多次 run；
+schema 版本为 **v2**（`PRAGMA user_version=2`），默认 **WAL** 模式。
+
+实现位置：`src/molassembly/db.py`；高层数据流见 [docs/architecture.md](docs/architecture.md)。
+
+### 表关系
+
+```
+runs 1 ─────── * products           （run_id）
+fragments 1 ── * products           （fragment_id，逻辑关联）
+runs 1 ─────── * fragment_ingest_rows（run_id + row_index 主键）
+products.parent_id ──▶ products.product_id（自关联，组合树）
+```
+
+### 1. `runs`：一次组合运行
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| `run_id` | TEXT PK | 运行 ID，如 `20261209-152950-sym-90511` |
+| `config_json` | TEXT | 完整运行配置（core/layers/fragment_ids/symmetric/评估/xTB 等） |
+| `started_at` | TEXT | 开始时间 |
+| `finished_at` | TEXT NULL | 结束时间 |
+| `status` | TEXT | `running` / `completed` / `failed` |
+| `stats_json` | TEXT | 运行统计（splice/产物/评估/去重/耗时） |
+
+### 2. `fragments`：片段库
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| `fragment_id` | TEXT PK | 片段 ID |
+| `name` | TEXT | 名称 |
+| `molblock` | TEXT | 3D V2000 molblock，含显式 H |
+| `smiles` | TEXT | 规范 SMILES |
+| `inchi_key` | TEXT | 完整 InChIKey（按身份去重） |
+| `formula` | TEXT | 分子式 |
+| `n_atoms` / `n_heavy_atoms` | INTEGER | 原子数 |
+| `sites_json` | TEXT | 偶联位点列表：`atom_idx/h_idx/element/heavy_degree/aromatic/symmetry_rank/h_count` |
+| `source` | TEXT | 来源（CSV/构建方式） |
+| `props_json` | TEXT | 3D 获取元数据（力场/xTB、能量、生成时间等） |
+| `created_at` / `updated_at` | TEXT | 时间 |
+
+### 3. `products`：组合树 + 分子本体
+
+**一张表存三种节点**：`kind='core'`（核心种子）、`'arm'`（中间态）、`'product'`（最终产物）。
+沿 `parent_id` 向上即可还原完整组合路径。
+
+#### 树与来源
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| `product_id` | INTEGER PK | 节点 ID |
+| `run_id` | TEXT | 所属运行 |
+| `kind` | TEXT | `core` / `arm` / `product` |
+| `layer` | INTEGER | 当前层 |
+| `depth_l` / `depth_r` | INTEGER | 左/右臂深度 |
+| `parent_id` | INTEGER FK | 父节点（自关联） |
+| `fragment_id` | TEXT | 最后接入的片段 |
+| `seed_fragment_ids_json` | TEXT | core 种子片段列表 |
+| `seed_json` | TEXT | core 定义（units/joins/join_bond_type/open_sites） |
+
+#### 分子本体
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| `smiles` | TEXT | 规范 SMILES |
+| `inchi_key` | TEXT | 完整 InChIKey；最终产物全局唯一 |
+| `molblock` | TEXT | 3D V2000 molblock（结构真值） |
+| `formula` / `exact_mass` / `mw` | TEXT/REAL | 分子式/精确质量/分子量 |
+| `n_atoms` / `n_heavy_atoms` | INTEGER | 原子数 |
+| `bond_type` | INTEGER | 本次拼接新键键级（1/2） |
+
+#### 拼接与回放
+
+| 列 | 说明 |
+|---|---|
+| `site_parent_atom` / `site_parent_h` | 拼接前父分子位点原子/H 索引 |
+| `site_fragment_atom` / `site_fragment_h` | 拼接前片段位点原子/H 索引 |
+| `side` | `L` / `R` |
+| `atom_sources_json` | 逐原子来源数组：第 i 项对应最终分子第 i 个重原子的 `fragment_id/frag_atom_idx` |
+| `open_sites_json` | 该中间态仍可用于继续延伸的开放位点 |
+
+#### 评估与状态
+
+| 列 | 说明 |
+|---|---|
+| `status` | `core` / `intermediate` / `pass` / `warn` / `reject` |
+| `score_total` | 总分（冗余列，用于排序/索引；完整信息在 assessment） |
+| `assessment_json` | 完整评估结果：硬失败、flags、scores、metrics、details、可选松弛 molblock |
+| `created_at` / `updated_at` | 时间 |
+
+### 4. `fragment_ingest_rows`：CSV 导入状态机
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| `run_id` + `row_index` | TEXT + INTEGER PK | 所属导入 run 与 CSV 行号 |
+| `name` / `smiles_input` / `smiles` | TEXT | 原始/规范化结构 |
+| `inchi_key` / `fragment_id` | TEXT | 身份与生成的片段 ID |
+| `state` | TEXT | `RECEIVED` → `VALIDATED` → `PREPARING` → `READY`；异常分支 `DUPLICATE`/`SKIPPED`/`FAILED` |
+| `method` / `energy` | TEXT/REAL | 3D 获取方法（ff/xtb）与能量 |
+| `error` / `history_json` | TEXT | 错误信息与状态历史 |
+| `created_at` / `updated_at` | TEXT | 时间 |
+
+### 索引与去重
+
+- **`ux_products_final_inchi`**：`products(inchi_key) WHERE kind='product'` 的**部分唯一索引**。
+  - 最终产物跨 run 全局去重；
+  - `core` / `arm` 不唯一，保留用于回放与装配树。
+- 其他索引：`run_id`、`kind`、`status`、`parent_id`、`fragment_id`、`formula`、`layer`、`score_total`、`smiles`、`fragments.inchi_key`、`fragment_ingest_rows(run_id,state)`。
+
+### SQLite 设置
+
+```text
+journal_mode=WAL
+synchronous=NORMAL
+foreign_keys=ON
+busy_timeout=30000
+PRAGMA user_version=2
+```
+
+### CRUD 对应
+
+| CRUD | 主要 API |
+|---|---|
+| Create | `upsert_fragment`、`create_run`、`insert_product(s)`、`upsert_ingest_row` |
+| Read | `get_*`、`list_*`、`get_ancestors/descendants`、`stats`、`product_exists` |
+| Update | `update_fragment`、`update_product`、`finish_run`、`upsert_ingest_row` |
+| Delete | `delete_product(cascade=True)`、`delete_fragment` |
+
+### 常用查询
+
+```sql
+-- 每个 run 的产物数量
+SELECT run_id, kind, COUNT(*) FROM products GROUP BY run_id, kind;
+
+-- 某个最终产物的祖先链
+WITH RECURSIVE chain(id, parent_id, kind, layer) AS (
+  SELECT product_id, parent_id, kind, layer FROM products WHERE product_id = ?
+  UNION ALL
+  SELECT p.product_id, p.parent_id, p.kind, p.layer
+  FROM products p JOIN chain c ON p.product_id = c.parent_id
+)
+SELECT * FROM chain;
+
+-- 按分子式查产物
+SELECT product_id, inchi_key, formula, mw
+FROM products
+WHERE kind='product' AND formula='C64H34N10O10';
+```
+
+### 存储特征
+
+`molblock` 通常占数据库体积的绝大部分（每个 core/arm/product 节点都保存完整 3D 结构）；
+`atom_sources_json` 和 `assessment_json` 是次要占用。只保留最终产物、不保留中间态可显著减小 DB；
+需要 SDF/CSV/PNG 时使用 `scripts/export_products.py` 按需导出，不必在组合阶段生成文件。
 
 ---
 
