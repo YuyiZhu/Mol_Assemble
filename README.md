@@ -518,6 +518,21 @@ uv run pytest tests/ -q
 
 `uv.lock` 会锁定依赖；没有 uv 时可退回 `pip`（见下方安装方式 C）。
 
+> **老系统（CentOS 7 / glibc < 2.28）注意**：PyPI 上 RDKit 2024+ 的 Linux wheel
+> 使用 `manylinux_2_28`（要求 glibc ≥ 2.28），在 `manylinux_2_17` 机器上 `uv sync`
+> 会报 “no compatible wheel”。这类机器建议用 **conda-forge 的 RDKit**：
+>
+> ```bash
+> conda create -n molassembly python=3.11 -c conda-forge
+> conda activate molassembly
+> conda install -c conda-forge "rdkit>=2025.9.3" "numpy>=1.26" pytest ruff
+> pip install -e . --no-deps
+> python -m molassembly.cli --version
+> pytest tests/ -q
+> ```
+>
+> 或者换 glibc ≥ 2.28 的机器/容器后再用 `uv sync`。
+
 ### 0. 环境要求
 
 | 项 | 要求 |
