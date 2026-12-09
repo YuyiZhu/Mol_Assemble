@@ -615,8 +615,8 @@ def test_symmetric_two_unit_core(small_lib, tmp_path):
         db.close()
 
 
-def test_symmetric_xtb_paired_filter_accept_and_reject(small_lib, tmp_path, monkeypatch):
-    """对称模式每层左右 splice 后都做 xTB 优化+二面角过滤。"""
+def test_symmetric_xtb_single_side_filter_accept_and_reject(small_lib, tmp_path, monkeypatch):
+    """对称模式每层只对一侧做一次 xTB 优化+二面角过滤。"""
     from rdkit import Chem
     from molassembly import prep
     from molassembly.config import XtbFilterConfig

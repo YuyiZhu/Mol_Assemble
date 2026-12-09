@@ -12,7 +12,7 @@
   （attach pair）；非末端层再选两个对称的 growth 位点，供下一层继续。
 * 组装：先沿左臂逐层 splice，再沿右臂逐层 splice；节点按顺序写入 DB，
   现有 `verify_provenance` 可直接回放校验。
-* 支持 xtb_filter：每层左右 splice 后分别做 xTB 优化和连接位点二面角检查。
+* 支持 xtb_filter：每层只对一侧做一次 xTB 优化和连接位点二面角检查（对称等价）。
 """
 
 from __future__ import annotations
@@ -259,8 +259,8 @@ def _filter_splice_with_xtb(
 ) -> Chem.Mol | None:
     """对一次 splice 后的完整分子做 xTB 优化，并检查该新键的二面角。
 
-    对称模式里左/右臂是独立片段副本；每层左右各自 splice 后都调用本函数，
-    从而等价于“成对过滤”：任一侧 xTB 失败或二面角超阈值，该分支丢弃。
+    对称模式左右臂由相同 fragment/对称位点构成，因此每层只对其中一侧做一次
+    xTB 优化与二面角检查，另一侧视为对称等价，避免每层调用两次 xTB。
     返回优化后的分子；失败/拒绝返回 None。
     """
     from . import prep as prep_mod
@@ -446,11 +446,7 @@ def _build_for_plan(
         sources = provenance.merge_atom_sources(sources, layer.fragment_id, splice)
         mol = splice.mol
         last_junction = splice.junction
-        if config.xtb_filter.enabled:
-            filtered = _filter_splice_with_xtb(mol, last_junction, config, counters)
-            if filtered is None:
-                return []
-            mol = filtered
+        # 对称模式每层只检查一侧（左侧已在同一层过滤）；右侧不做第二次 xTB。
         grow = None
         if layer.growth is not None:
             g = layer.growth[1]
