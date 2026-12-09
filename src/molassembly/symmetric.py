@@ -11,7 +11,8 @@
 * 生长：每层以一个 fragment 为一个候选 job；左右两臂使用该 fragment 的两个
   对称位点（attach pair），非末端层再选对称 growth 位点；xTB/几何失败只跳过
   当前候选 job，父状态保留，继续尝试其他 fragment。
-* 组装：逐层先左后右成对拼接；节点按顺序写入 DB，`verify_provenance` 可回放。
+* 组装：逐层先左后右成对拼接；`n_workers` 用线程池并行候选片段 job（xTB 子进程并行），
+  节点写入仍由主线程串行完成；`verify_provenance` 可回放。
 * 支持 xtb_filter：每层左侧 splice 后做一次 xTB+二面角检查，右侧 splice 后再做
   一次；任一侧失败/超阈值只淘汰当前候选片段 job。
 """
@@ -19,8 +20,10 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Iterable, Sequence
 
@@ -232,6 +235,57 @@ def _filter_one_side_xtb(
     return opt_mol
 
 
+def _record_arm(
+    *,
+    run_id: str,
+    kind: str,
+    layer: int,
+    parent_id: int | None,
+    side: str,
+    fragment_id: str,
+    depth_l: int,
+    depth_r: int,
+    mol: Chem.Mol,
+    sources: Sequence,
+    junction: Any,
+    open_sites: Sequence[OpenSite],
+    bond_type: int,
+    status: str,
+) -> ProductRecord:
+    props = chem.mol_properties(mol)
+    return ProductRecord(
+        run_id=run_id,
+        kind=kind,
+        layer=int(layer),
+        parent_id=parent_id,
+        fragment_id=fragment_id,
+        depth_l=int(depth_l),
+        depth_r=int(depth_r),
+        smiles=str(props["smiles"]),
+        inchi_key=str(props["inchi_key"]),
+        molblock=chem.mol_to_molblock(mol),
+        formula=str(props["formula"]),
+        n_atoms=int(props["n_atoms"]),
+        n_heavy_atoms=int(props["n_heavy_atoms"]),
+        exact_mass=float(props["exact_mass"]),
+        mw=float(props["mw"]),
+        bond_type=int(bond_type),
+        site_parent_atom=int(junction.parent_site_atom),
+        site_parent_h=int(junction.parent_site_h),
+        site_fragment_atom=int(junction.fragment_site_atom),
+        site_fragment_h=int(junction.fragment_site_h),
+        side=str(side),
+        atom_sources=list(sources),
+        open_sites=list(open_sites),
+        seed_json="",
+        status=status,
+        created_at=utcnow_str(),
+        updated_at=utcnow_str(),
+    )
+
+
+
+
 @dataclass
 class _SymState:
     """对称递归搜索中的一个父状态。"""
@@ -277,6 +331,9 @@ class SymmetricJobSearch:
         self.accepted_by_depth: dict[int, int] = defaultdict(int)
         self.truncated = False
         self._stop = False
+        requested = int(config.n_workers or 0)
+        self.workers = max(1, requested or min(8, os.cpu_count() or 1))
+        self._executor = ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="sym-xtb")
 
     def run(self) -> None:
         state = _SymState(
@@ -287,7 +344,10 @@ class SymmetricJobSearch:
             chain_parent=self.core_id,
             depth=0,
         )
-        self._grow(state, 1)
+        try:
+            self._grow(state, 1)
+        finally:
+            self._executor.shutdown(wait=True, cancel_futures=False)
 
     def _h_matches(self, state: _SymState) -> int:
         left_h = _site_h_count(state.mol, state.left_parent)
@@ -295,34 +355,40 @@ class SymmetricJobSearch:
         return left_h if left_h == right_h else -1
 
     def _splice_pair(self, state: _SymState, fragment_id: str, attach: tuple[SiteSpec, SiteSpec]):
-        """完成左右两次 splice 与两侧 xTB 检查；返回中间结果或 None。"""
+        """完成左右两次 splice 与两侧 xTB 检查；返回 (结果, 本 job 统计) 或 (None, 统计)。
+
+        该方法在 worker 线程中执行，不访问 Database；统计用局部 dict，回到主线程再汇总。
+        """
+        local = {"splice_jobs": 0, "splice_ok": 0, "splice_fail": 0,
+                 "xtb_opt": 0, "xtb_rejected": 0, "xtb_fail": 0}
+        # 复制父分子，避免多个线程共享 RDKit 可变对象
+        mol = Chem.Mol(state.mol)
         fragment = self.library.get(fragment_id)
         fragment_mol = chem.load_molblock(fragment.molblock)
-        counters = self.counters
 
-        counters["splice_jobs"] += 1
+        local["splice_jobs"] += 1
         splice_left = chem.splice_molecules(
-            state.mol,
+            mol,
             chem.SiteRef(state.left_parent.atom_idx, state.left_parent.h_idx),
             fragment_mol,
             chem.SiteRef(attach[0].atom_idx, attach[0].h_idx),
             self.config.splice,
         )
         if not splice_left.ok or splice_left.mol is None:
-            counters["splice_fail"] += 1
-            return None
-        counters["splice_ok"] += 1
+            local["splice_fail"] += 1
+            return None, local
+        local["splice_ok"] += 1
         mol_left = splice_left.mol
         if self.config.xtb_filter.enabled:
-            optimized = _filter_one_side_xtb(mol_left, splice_left.junction, self.config, counters)
+            optimized = _filter_one_side_xtb(mol_left, splice_left.junction, self.config, local)
             if optimized is None:
-                return None
+                return None, local
             mol_left = optimized
 
         right_atom = int(splice_left.merged_to_final.get(state.right_parent.atom_idx, state.right_parent.atom_idx))
         right_h = int(splice_left.merged_to_final.get(state.right_parent.h_idx, state.right_parent.h_idx))
 
-        counters["splice_jobs"] += 1
+        local["splice_jobs"] += 1
         splice_right = chem.splice_molecules(
             mol_left,
             chem.SiteRef(right_atom, right_h),
@@ -331,14 +397,14 @@ class SymmetricJobSearch:
             self.config.splice,
         )
         if not splice_right.ok or splice_right.mol is None:
-            counters["splice_fail"] += 1
-            return None
-        counters["splice_ok"] += 1
+            local["splice_fail"] += 1
+            return None, local
+        local["splice_ok"] += 1
         mol_right = splice_right.mol
         if self.config.xtb_filter.enabled:
-            optimized = _filter_one_side_xtb(mol_right, splice_right.junction, self.config, counters)
+            optimized = _filter_one_side_xtb(mol_right, splice_right.junction, self.config, local)
             if optimized is None:
-                return None
+                return None, local
             mol_right = optimized
 
         sources_left = provenance.merge_atom_sources(state.sources, fragment_id, splice_left)
@@ -351,11 +417,14 @@ class SymmetricJobSearch:
             "mol_right": mol_right,
             "sources_left": sources_left,
             "sources_right": sources_right,
-        }
+        }, local
+
+    def _merge_counts(self, local: dict) -> None:
+        for key in ("splice_jobs", "splice_ok", "splice_fail", "xtb_opt", "xtb_rejected", "xtb_fail"):
+            self.counters[key] = self.counters.get(key, 0) + int(local.get(key, 0))
 
     def _next_parents(
         self,
-        attach: tuple[SiteSpec, SiteSpec],
         growth: tuple[SiteSpec, SiteSpec],
         pair: dict,
     ) -> tuple[OpenSite, OpenSite] | None:
@@ -434,29 +503,42 @@ class SymmetricJobSearch:
         parent_h = self._h_matches(state)
         if parent_h < 0:
             return
+        tasks: list[tuple[str, str, tuple, tuple | None]] = []
         for fragment_id in self.candidates:
             fragment = self.library.get(fragment_id)
             attach_pairs = _arm_pairs(fragment.sites, h_count=parent_h)
             for attach in attach_pairs:
-                if self._stop or self._cap_reached(depth):
-                    return
                 if depth == self.layers:
-                    self._try_terminal(state, attach, fragment_id)
+                    tasks.append(("terminal", fragment_id, attach, None))
                     continue
                 for growth in _arm_pairs(fragment.sites):
                     if growth[0].atom_idx == attach[0].atom_idx:
                         continue
                     if growth[1].atom_idx == attach[1].atom_idx:
                         continue
-                    if self._stop or self._cap_reached(depth):
-                        return
-                    self._try_inner(state, attach, growth, fragment_id, depth)
-
-    def _try_inner(self, state: _SymState, attach, growth, fragment_id: str, depth: int) -> None:
-        pair = self._splice_pair(state, fragment_id, attach)
-        if pair is None:
+                    tasks.append(("inner", fragment_id, attach, growth))
+        if not tasks:
             return
-        parents = self._next_parents(attach, growth, pair)
+        # 候选 job 并行执行；主线程负责写 DB 和递归，保证 SQLite 单写者。
+        results = list(self._executor.map(
+            lambda task: self._splice_pair(state, task[1], task[2]), tasks
+        ))
+        for task, (pair, local) in zip(tasks, results):
+            self._merge_counts(local)
+            if self._stop or self._cap_reached(depth):
+                return
+            if pair is None:
+                continue
+            kind, fragment_id, attach, growth = task
+            if kind == "terminal":
+                self._try_terminal(state, pair, fragment_id)
+            else:
+                assert growth is not None
+                self._try_inner(state, pair, growth, fragment_id, depth)
+
+    def _try_inner(self, state: _SymState, pair: dict, growth, fragment_id: str, depth: int) -> None:
+        # _next_parents 的 attach 参数仅保留接口兼容，实际不参与计算
+        parents = self._next_parents(growth, pair)
         if parents is None:
             return
         left_id = self._insert_left(state, pair, depth)
@@ -479,10 +561,7 @@ class SymmetricJobSearch:
             self.progress({"event": "symmetric_job", "depth": depth, "arms": self.counters["inserted"]["arm"]})
         self._grow(child, depth + 1)
 
-    def _try_terminal(self, state: _SymState, attach, fragment_id: str) -> None:
-        pair = self._splice_pair(state, fragment_id, attach)
-        if pair is None:
-            return
+    def _try_terminal(self, state: _SymState, pair: dict, fragment_id: str) -> None:
         left_id = self._insert_left(state, pair, self.layers)
         if left_id is None:
             return
@@ -549,60 +628,6 @@ class SymmetricJobSearch:
         max_products = self.config.max_products
         if max_products is not None and self.counters["inserted"]["product"] >= int(max_products):
             self._stop = True
-
-
-def _core_site_h_count(mol: Chem.Mol, site: OpenSite) -> int:
-    atom = mol.GetAtomWithIdx(int(site.atom_idx))
-    return sum(1 for nb in atom.GetNeighbors() if nb.GetAtomicNum() == 1)
-
-
-def _record_arm(
-    *,
-    run_id: str,
-    kind: str,
-    layer: int,
-    parent_id: int | None,
-    side: str,
-    fragment_id: str,
-    depth_l: int,
-    depth_r: int,
-    mol: Chem.Mol,
-    sources: Sequence,
-    junction: Any,
-    open_sites: Sequence[OpenSite],
-    bond_type: int,
-    status: str,
-) -> ProductRecord:
-    props = chem.mol_properties(mol)
-    return ProductRecord(
-        run_id=run_id,
-        kind=kind,
-        layer=int(layer),
-        parent_id=parent_id,
-        fragment_id=fragment_id,
-        depth_l=int(depth_l),
-        depth_r=int(depth_r),
-        smiles=str(props["smiles"]),
-        inchi_key=str(props["inchi_key"]),
-        molblock=chem.mol_to_molblock(mol),
-        formula=str(props["formula"]),
-        n_atoms=int(props["n_atoms"]),
-        n_heavy_atoms=int(props["n_heavy_atoms"]),
-        exact_mass=float(props["exact_mass"]),
-        mw=float(props["mw"]),
-        bond_type=int(bond_type),
-        site_parent_atom=int(junction.parent_site_atom),
-        site_parent_h=int(junction.parent_site_h),
-        site_fragment_atom=int(junction.fragment_site_atom),
-        site_fragment_h=int(junction.fragment_site_h),
-        side=str(side),
-        atom_sources=list(sources),
-        open_sites=list(open_sites),
-        seed_json="",
-        status=status,
-        created_at=utcnow_str(),
-        updated_at=utcnow_str(),
-    )
 
 
 def run_symmetric_assembly(
@@ -704,7 +729,7 @@ def run_symmetric_assembly(
             seed.exact_mass = float(props["exact_mass"])
             seed.n_atoms = int(props["n_atoms"])
             seed.n_heavy_atoms = int(props["n_heavy_atoms"])
-        open_h = [_core_site_h_count(seed.mol, s) for s in seed.open_sites]
+        open_h = [_site_h_count(seed.mol, s) for s in seed.open_sites]
         if len(set(open_h)) != 1:
             raise ValueError(f"core 两个对称开放位点的 H 数不一致：{open_h}")
         if progress:
@@ -748,6 +773,7 @@ def run_symmetric_assembly(
         )
         search.run()
         stats["truncated"] = search.truncated
+        stats["n_workers"] = search.workers
         stats.update(counters)
         stats["final_products"] = counters["inserted"]["product"]
         stats["elapsed_sec"] = time.perf_counter() - started

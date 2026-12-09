@@ -415,7 +415,7 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 > `max_dihedral_deg` 或 xTB 失败时，只淘汰当前候选片段 job，保留父状态并继续
 > 尝试其他片段；统计写入 `stats.xtb_opt / xtb_rejected / xtb_fail`。
 > 两片段 core 的 join 本身也会单独做一次 xTB 优化+二面角检查；每层左右各一次。
-> 对称模式目前不并行组装（`n_workers` 只对片段导入/普通模式有效），`assess_intermediates` 也暂不作用于对称中间态。大库两层仍建议限制
+> 对称模式的候选片段 job 会按 `n_workers` 用线程池并行（xTB 外部进程可并行），SQLite 写入仍由主线程串行；`assess_intermediates` 仍暂不作用于对称中间态。大库两层仍建议限制
 > `auto_core.max_per_type`、`max_states_per_layer`、`max_products` 或片段子集。
 >
 > 全片段两层组合增长极快，务必设置 caps 或只选片段子集。

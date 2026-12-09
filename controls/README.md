@@ -14,7 +14,7 @@
 | `fragments` | 从 frag_db 导入 prod_db 的片段 ID；`"all"` 全部 |
 | `ingest` | 可选：`method`（默认 ff）/`workers`/`smiles_col`/`name_col`/`id_col`/`xtb_bin`/`xtb_gfn`/`require_xtb` 等 |
 | `auto_core` | 自动对称 core：`types` / `max_per_type` |
-| `assembly` | 组合参数（core/layers/fragment_ids/symmetric/max_products 等） |
+| `assembly` | 组合参数（core/layers/fragment_ids/symmetric/n_workers/max_products 等；对称模式会并行候选 job） |
 | `output` | 可选；组合阶段建议不写，只存 DB |
 
 所有路径相对于运行命令的当前目录（通常是项目根目录）。
