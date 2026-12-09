@@ -407,11 +407,12 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 | `splice` | 默认 | 拼接几何参数 |
 | `xtb_filter` | 关闭 | 每步 xTB 优化 + 二面角过滤 |
 
-> **对称模式的 xTB 过滤**：左右臂由相同 fragment/对称位点构成，每层只对其中一侧做
-> 一次 xTB 优化与连接位点二面角检查，另一侧视为对称等价；二面角超过
-> `max_dihedral_deg` 或 xTB 失败就丢弃该分支。统计写入 `stats.xtb_opt / xtb_rejected / xtb_fail`。
-> 每层只调用 1 次 xTB；大库两层仍建议限制 `auto_core.max_per_type`、`max_states_per_layer`、
-> `max_products` 或片段子集。
+> **对称模式的 xTB 过滤**：按候选片段 job 递归搜索；每层先左 splice → xTB →
+> 左侧二面角检查，再右 splice → xTB → 右侧二面角检查。任一侧超
+> `max_dihedral_deg` 或 xTB 失败时，只淘汰当前候选片段 job，保留父状态并继续
+> 尝试其他片段；统计写入 `stats.xtb_opt / xtb_rejected / xtb_fail`。
+> 每层最多调用 2 次 xTB（左侧/右侧各一次）。大库两层仍建议限制
+> `auto_core.max_per_type`、`max_states_per_layer`、`max_products` 或片段子集。
 >
 > 全片段两层组合增长极快，务必设置 caps 或只选片段子集。
 

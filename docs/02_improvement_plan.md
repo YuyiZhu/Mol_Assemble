@@ -898,7 +898,7 @@ cfg = load_assembly_config("config.json")   # JSON → AssemblyConfig（纯 data
 `AssemblyConfig.symmetric: bool = False`。为 true 时走 `src/molassembly/symmetric.py`：CORE 必须有两个对称开放位点
 （单片段取 symmetry_rank 相同的位点；两片段要求两个单元为同一 fragment 且开放位点对称），每层左右臂使用同一
 fragment 的两个对称 attach 位点，非末端层再取对称 growth 位点，只枚举 C2 对称产物。
-每层只对一侧运行一次 xTB 优化并检查二面角（对称等价），超阈值则丢弃分支；统计 `xtb_opt/xtb_rejected/xtb_fail`。
+每层按候选片段 job 搜索；左侧/右侧 splice 后各做一次 xTB 优化与二面角检查，任一侧失败只淘汰当前候选片段 job，继续其他片段。统计 `xtb_opt/xtb_rejected/xtb_fail`。
 
 #### `SpliceConfig`（单步拼接几何）
 

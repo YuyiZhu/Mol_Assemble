@@ -8,11 +8,12 @@
 * CORE：单片段时选两个 symmetry_rank 相同（且 H 数相同）的位点；两片段时要求两个
   单元是同一 fragment、且 build_core 的两个开放位点对称（用 core.open_sites 或自动
   生成后校验）。
-* 生长计划：每层选 1 个 fragment；左右两臂分别使用该 fragment 的两个对称位点
-  （attach pair）；非末端层再选两个对称的 growth 位点，供下一层继续。
-* 组装：先沿左臂逐层 splice，再沿右臂逐层 splice；节点按顺序写入 DB，
-  现有 `verify_provenance` 可直接回放校验。
-* 支持 xtb_filter：每层只对一侧做一次 xTB 优化和连接位点二面角检查（对称等价）。
+* 生长：每层以一个 fragment 为一个候选 job；左右两臂使用该 fragment 的两个
+  对称位点（attach pair），非末端层再选对称 growth 位点；xTB/几何失败只跳过
+  当前候选 job，父状态保留，继续尝试其他 fragment。
+* 组装：逐层先左后右成对拼接；节点按顺序写入 DB，`verify_provenance` 可回放。
+* 支持 xtb_filter：每层左侧 splice 后做一次 xTB+二面角检查，右侧 splice 后再做
+  一次；任一侧失败/超阈值只淘汰当前候选片段 job。
 """
 
 from __future__ import annotations
@@ -42,18 +43,6 @@ from .models import (
 logger = logging.getLogger(__name__)
 
 ProgressCallback = Callable[[dict], None]
-_MAX_PLANS = 2000
-
-
-@dataclass(frozen=True)
-class SymLayer:
-    """一层对称生长计划。"""
-
-    fragment_id: str
-    attach: tuple[SiteSpec, SiteSpec]      # (L, R) 两个对称 attach 位点
-    growth: tuple[SiteSpec, SiteSpec] | None  # 下一层的对称 growth 位点；末端为 None
-
-
 def _site_rank_in_mol(mol: Chem.Mol) -> list[int]:
     try:
         return list(Chem.CanonicalRankAtoms(mol, breakTies=False))
@@ -174,14 +163,6 @@ def _prepare_core(
     return seed, core
 
 
-def _candidate_fragments(
-    config: AssemblyConfig,
-    library: FragmentLibrary,
-) -> list[str]:
-    ids = list(config.fragment_ids) if config.fragment_ids else list(library.ids())
-    return sorted(ids)
-
-
 def _arm_pairs(
     sites: Iterable[SiteSpec],
     *,
@@ -207,62 +188,18 @@ def _arm_pairs(
     return pairs
 
 
-def _enumerate_plans(
-    config: AssemblyConfig,
-    library: FragmentLibrary,
-    core_open_h: int,
-    *,
-    max_plans: int = _MAX_PLANS,
-) -> list[list[SymLayer]]:
-    """枚举对称生长计划（左右臂是独立 fragment 副本）。"""
-    layers = int(config.layers)
-    if layers <= 0:
-        return [[]]
-    candidates = _candidate_fragments(config, library)
-    plans: list[list[SymLayer]] = []
-
-    def rec(depth: int, parent_h: int, acc: list[SymLayer]) -> None:
-        if len(plans) >= max_plans:
-            return
-        terminal = depth == layers
-        for fid in candidates:
-            frag = library.get(fid)
-            for attach in _arm_pairs(frag.sites, h_count=parent_h):
-                if terminal:
-                    plans.append(acc + [SymLayer(fid, attach, None)])
-                    if len(plans) >= max_plans:
-                        return
-                    continue
-                # 左右副本各自只用掉自己的 attach 位点；另一侧的 attach 位点在该副本里仍可作生长位点
-                for growth in _arm_pairs(frag.sites):
-                    if growth[0].atom_idx == attach[0].atom_idx:
-                        continue
-                    if growth[1].atom_idx == attach[1].atom_idx:
-                        continue
-                    rec(depth + 1, int(growth[0].h_count), acc + [SymLayer(fid, attach, growth)])
-                    if len(plans) >= max_plans:
-                        return
-
-    rec(1, int(core_open_h), [])
-    return plans
-
-def _core_site_h_count(mol: Chem.Mol, site: OpenSite) -> int:
+def _site_h_count(mol: Chem.Mol, site: OpenSite) -> int:
     atom = mol.GetAtomWithIdx(int(site.atom_idx))
     return sum(1 for nb in atom.GetNeighbors() if nb.GetAtomicNum() == 1)
 
 
-def _filter_splice_with_xtb(
+def _filter_one_side_xtb(
     mol: Chem.Mol,
     junction: object,
     config: AssemblyConfig,
     counters: dict,
 ) -> Chem.Mol | None:
-    """对一次 splice 后的完整分子做 xTB 优化，并检查该新键的二面角。
-
-    对称模式左右臂由相同 fragment/对称位点构成，因此每层只对其中一侧做一次
-    xTB 优化与二面角检查，另一侧视为对称等价，避免每层调用两次 xTB。
-    返回优化后的分子；失败/拒绝返回 None。
-    """
+    """对一次 splice 后的分子做 xTB 优化，并检查该侧新键二面角。"""
     from . import prep as prep_mod
 
     xtb_cfg = config.xtb_filter
@@ -276,7 +213,7 @@ def _filter_splice_with_xtb(
     opt_mol, _energy, _version, error = prep_mod.optimize_with_xtb(mol, prep_cfg)
     if opt_mol is None:
         counters["xtb_fail"] += 1
-        logger.warning("symmetric xTB 优化失败，丢弃分支：%s", error)
+        logger.warning("symmetric xTB 优化失败，丢弃当前片段 job：%s", error)
         return None
     angle = None
     definition = "unavailable"
@@ -293,6 +230,330 @@ def _filter_splice_with_xtb(
         return None
     counters["xtb_opt"] += 1
     return opt_mol
+
+
+@dataclass
+class _SymState:
+    """对称递归搜索中的一个父状态。"""
+
+    mol: Chem.Mol
+    sources: list
+    left_parent: OpenSite
+    right_parent: OpenSite
+    chain_parent: int
+    depth: int
+
+
+class SymmetricJobSearch:
+    """按“候选片段 job”逐层搜索对称组合树。
+
+    与普通模式一致：每一层的候选 fragment 是独立 job；某个 job 的
+    splice/xTB 检查失败时只跳过该 job，父状态保留并继续尝试下一个片段。
+    两侧使用同一 fragment；每层左侧、右侧各做一次 xTB（最多 2 次/层）。
+    """
+
+    def __init__(
+        self,
+        db: Database,
+        library: FragmentLibrary,
+        config: AssemblyConfig,
+        seed: provenance.CoreBuildResult,
+        core_id: int,
+        run_id: str,
+        counters: dict,
+        *,
+        progress: ProgressCallback | None = None,
+    ) -> None:
+        self.db = db
+        self.library = library
+        self.config = config
+        self.seed = seed
+        self.core_id = core_id
+        self.run_id = run_id
+        self.counters = counters
+        self.progress = progress
+        self.candidates = sorted(config.fragment_ids or library.ids())
+        self.layers = int(config.layers)
+        self.accepted_by_depth: dict[int, int] = defaultdict(int)
+        self.truncated = False
+        self._stop = False
+
+    def run(self) -> None:
+        state = _SymState(
+            mol=Chem.Mol(self.seed.mol),
+            sources=list(self.seed.atom_sources),
+            left_parent=self.seed.open_sites[0],
+            right_parent=self.seed.open_sites[1],
+            chain_parent=self.core_id,
+            depth=0,
+        )
+        self._grow(state, 1)
+
+    def _h_matches(self, state: _SymState) -> int:
+        left_h = _site_h_count(state.mol, state.left_parent)
+        right_h = _site_h_count(state.mol, state.right_parent)
+        return left_h if left_h == right_h else -1
+
+    def _splice_pair(self, state: _SymState, fragment_id: str, attach: tuple[SiteSpec, SiteSpec]):
+        """完成左右两次 splice 与两侧 xTB 检查；返回中间结果或 None。"""
+        fragment = self.library.get(fragment_id)
+        fragment_mol = chem.load_molblock(fragment.molblock)
+        counters = self.counters
+
+        counters["splice_jobs"] += 1
+        splice_left = chem.splice_molecules(
+            state.mol,
+            chem.SiteRef(state.left_parent.atom_idx, state.left_parent.h_idx),
+            fragment_mol,
+            chem.SiteRef(attach[0].atom_idx, attach[0].h_idx),
+            self.config.splice,
+        )
+        if not splice_left.ok or splice_left.mol is None:
+            counters["splice_fail"] += 1
+            return None
+        counters["splice_ok"] += 1
+        mol_left = splice_left.mol
+        if self.config.xtb_filter.enabled:
+            optimized = _filter_one_side_xtb(mol_left, splice_left.junction, self.config, counters)
+            if optimized is None:
+                return None
+            mol_left = optimized
+
+        right_atom = int(splice_left.merged_to_final.get(state.right_parent.atom_idx, state.right_parent.atom_idx))
+        right_h = int(splice_left.merged_to_final.get(state.right_parent.h_idx, state.right_parent.h_idx))
+
+        counters["splice_jobs"] += 1
+        splice_right = chem.splice_molecules(
+            mol_left,
+            chem.SiteRef(right_atom, right_h),
+            fragment_mol,
+            chem.SiteRef(attach[1].atom_idx, attach[1].h_idx),
+            self.config.splice,
+        )
+        if not splice_right.ok or splice_right.mol is None:
+            counters["splice_fail"] += 1
+            return None
+        counters["splice_ok"] += 1
+        mol_right = splice_right.mol
+        if self.config.xtb_filter.enabled:
+            optimized = _filter_one_side_xtb(mol_right, splice_right.junction, self.config, counters)
+            if optimized is None:
+                return None
+            mol_right = optimized
+
+        sources_left = provenance.merge_atom_sources(state.sources, fragment_id, splice_left)
+        sources_right = provenance.merge_atom_sources(sources_left, fragment_id, splice_right)
+        return {
+            "fragment": fragment,
+            "splice_left": splice_left,
+            "splice_right": splice_right,
+            "mol_left": mol_left,
+            "mol_right": mol_right,
+            "sources_left": sources_left,
+            "sources_right": sources_right,
+        }
+
+    def _next_parents(
+        self,
+        attach: tuple[SiteSpec, SiteSpec],
+        growth: tuple[SiteSpec, SiteSpec],
+        pair: dict,
+    ) -> tuple[OpenSite, OpenSite] | None:
+        splice_left = pair["splice_left"]
+        splice_right = pair["splice_right"]
+        # 左侧 growth 在 mol_left 中，再经右 splice 映射
+        gla = splice_left.merged_to_final.get(splice_left.num_parent_atoms + int(growth[0].atom_idx))
+        glh = splice_left.merged_to_final.get(splice_left.num_parent_atoms + int(growth[0].h_idx))
+        if gla is None or glh is None:
+            return None
+        gla = int(splice_right.merged_to_final.get(gla, gla))
+        glh = int(splice_right.merged_to_final.get(glh, glh))
+        # 右侧 growth 直接在右 splice 的 fragment 偏移中
+        gra = splice_right.merged_to_final.get(splice_right.num_parent_atoms + int(growth[1].atom_idx))
+        grh = splice_right.merged_to_final.get(splice_right.num_parent_atoms + int(growth[1].h_idx))
+        if gra is None or grh is None:
+            return None
+        return OpenSite(gla, glh, "L"), OpenSite(int(gra), int(grh), "R")
+
+    def _cap_reached(self, depth: int) -> bool:
+        cap = self.config.max_states_per_layer
+        if cap is None:
+            return False
+        if self.accepted_by_depth[depth] >= int(cap):
+            self.truncated = True
+            return True
+        return False
+
+    def _insert_left(self, state: _SymState, pair: dict, depth: int) -> int | None:
+        rec = _record_arm(
+            run_id=self.run_id,
+            kind=Kind.ARM.value,
+            layer=depth,
+            parent_id=state.chain_parent,
+            side="L",
+            fragment_id=pair["fragment"].fragment_id,
+            depth_l=depth,
+            depth_r=depth - 1,
+            mol=pair["mol_left"],
+            sources=pair["sources_left"],
+            junction=pair["splice_left"].junction,
+            open_sites=[],
+            bond_type=int(pair["splice_left"].junction.bond_type) if pair["splice_left"].junction else 1,
+            status=Status.INTERMEDIATE.value,
+        )
+        pid = self.db.insert_product(rec)
+        if pid is not None:
+            self.counters["inserted"]["arm"] += 1
+        return int(pid) if pid is not None else None
+
+    def _insert_right(self, left_id: int, pair: dict, depth: int, next_right: OpenSite | None) -> int | None:
+        rec = _record_arm(
+            run_id=self.run_id,
+            kind=Kind.ARM.value,
+            layer=depth,
+            parent_id=left_id,
+            side="R",
+            fragment_id=pair["fragment"].fragment_id,
+            depth_l=depth,
+            depth_r=depth,
+            mol=pair["mol_right"],
+            sources=pair["sources_right"],
+            junction=pair["splice_right"].junction,
+            open_sites=[next_right] if next_right is not None else [],
+            bond_type=int(pair["splice_right"].junction.bond_type) if pair["splice_right"].junction else 1,
+            status=Status.INTERMEDIATE.value,
+        )
+        pid = self.db.insert_product(rec)
+        if pid is not None:
+            self.counters["inserted"]["arm"] += 1
+        return int(pid) if pid is not None else None
+
+    def _grow(self, state: _SymState, depth: int) -> None:
+        if self._stop or depth > self.layers:
+            return
+        parent_h = self._h_matches(state)
+        if parent_h < 0:
+            return
+        for fragment_id in self.candidates:
+            fragment = self.library.get(fragment_id)
+            attach_pairs = _arm_pairs(fragment.sites, h_count=parent_h)
+            for attach in attach_pairs:
+                if self._stop or self._cap_reached(depth):
+                    return
+                if depth == self.layers:
+                    self._try_terminal(state, attach, fragment_id)
+                    continue
+                for growth in _arm_pairs(fragment.sites):
+                    if growth[0].atom_idx == attach[0].atom_idx:
+                        continue
+                    if growth[1].atom_idx == attach[1].atom_idx:
+                        continue
+                    if self._stop or self._cap_reached(depth):
+                        return
+                    self._try_inner(state, attach, growth, fragment_id, depth)
+
+    def _try_inner(self, state: _SymState, attach, growth, fragment_id: str, depth: int) -> None:
+        pair = self._splice_pair(state, fragment_id, attach)
+        if pair is None:
+            return
+        parents = self._next_parents(attach, growth, pair)
+        if parents is None:
+            return
+        left_id = self._insert_left(state, pair, depth)
+        if left_id is None:
+            return
+        next_left, next_right = parents
+        right_id = self._insert_right(left_id, pair, depth, next_right)
+        if right_id is None:
+            return
+        self.accepted_by_depth[depth] += 1
+        child = _SymState(
+            mol=pair["mol_right"],
+            sources=pair["sources_right"],
+            left_parent=next_left,
+            right_parent=next_right,
+            chain_parent=right_id,
+            depth=depth,
+        )
+        if self.progress and self.counters["inserted"]["arm"] % 50 == 0:
+            self.progress({"event": "symmetric_job", "depth": depth, "arms": self.counters["inserted"]["arm"]})
+        self._grow(child, depth + 1)
+
+    def _try_terminal(self, state: _SymState, attach, fragment_id: str) -> None:
+        pair = self._splice_pair(state, fragment_id, attach)
+        if pair is None:
+            return
+        left_id = self._insert_left(state, pair, self.layers)
+        if left_id is None:
+            return
+        mol = pair["mol_right"]
+        props = chem.mol_properties(mol)
+        junction = pair["splice_right"].junction
+        junction_atoms = [int(junction.parent_atom), int(junction.fragment_atom)] if junction else []
+        assessment = assess.assess_molecule(
+            mol,
+            self.config.assess,
+            junction_atoms=junction_atoms,
+            context={
+                "layer": self.layers,
+                "n_fragments": len({s.fragment_id for s in pair["sources_right"]}),
+                "bond_type": int(junction.bond_type) if junction else 1,
+            },
+        )
+        self.counters["assessed"] += 1
+        if assessment.status == Status.REJECT.value and not self.config.store_rejected:
+            self.counters["rejected"] += 1
+            return
+        if self.config.dedupe_against_db and self.db.get_product_by_inchi_key(
+            str(props["inchi_key"]), kind=Kind.PRODUCT.value
+        ) is not None:
+            self.counters["duplicates"]["product"] += 1
+            return
+        rec = ProductRecord(
+            run_id=self.run_id,
+            kind=Kind.PRODUCT.value,
+            layer=self.layers,
+            parent_id=left_id,
+            fragment_id=fragment_id,
+            depth_l=self.layers,
+            depth_r=self.layers,
+            smiles=str(props["smiles"]),
+            inchi_key=str(props["inchi_key"]),
+            molblock=chem.mol_to_molblock(mol),
+            formula=str(props["formula"]),
+            n_atoms=int(props["n_atoms"]),
+            n_heavy_atoms=int(props["n_heavy_atoms"]),
+            exact_mass=float(props["exact_mass"]),
+            mw=float(props["mw"]),
+            bond_type=int(junction.bond_type) if junction else 1,
+            site_parent_atom=int(junction.parent_site_atom) if junction else None,
+            site_parent_h=int(junction.parent_site_h) if junction else None,
+            site_fragment_atom=int(junction.fragment_site_atom) if junction else None,
+            site_fragment_h=int(junction.fragment_site_h) if junction else None,
+            side="R",
+            atom_sources=list(pair["sources_right"]),
+            open_sites=[],
+            seed_json="",
+            assessment=assessment,
+            status=assessment.status,
+            created_at=utcnow_str(),
+            updated_at=utcnow_str(),
+        )
+        pid = self.db.insert_product(rec)
+        if pid is None:
+            self.counters["duplicates"]["product"] += 1
+            return
+        self.counters["inserted"]["product"] += 1
+        self.counters["final_ids"].append(int(pid))
+        self.accepted_by_depth[self.layers] += 1
+        max_products = self.config.max_products
+        if max_products is not None and self.counters["inserted"]["product"] >= int(max_products):
+            self._stop = True
+
+
+def _core_site_h_count(mol: Chem.Mol, site: OpenSite) -> int:
+    atom = mol.GetAtomWithIdx(int(site.atom_idx))
+    return sum(1 for nb in atom.GetNeighbors() if nb.GetAtomicNum() == 1)
 
 
 def _record_arm(
@@ -342,209 +603,6 @@ def _record_arm(
         created_at=utcnow_str(),
         updated_at=utcnow_str(),
     )
-
-
-def _build_for_plan(
-    db: Database,
-    library: FragmentLibrary,
-    config: AssemblyConfig,
-    seed: provenance.CoreBuildResult,
-    core_id: int,
-    core_spec: CoreSpec,
-    plan: list[SymLayer],
-    run_id: str,
-    counters: dict[str, int],
-) -> list[int]:
-    """按计划组装一个对称产物；返回新插入的 product_id 列表。"""
-    mol = Chem.Mol(seed.mol)
-    sources = list(seed.atom_sources)
-    left_site = seed.open_sites[0]
-    right_site = seed.open_sites[1]
-    last_left_id = core_id
-    last_right_id = core_id
-    last_junction = None
-    right_parent_atom = int(right_site.atom_idx)
-    right_parent_h = int(right_site.h_idx)
-
-    # ---- 左臂 ----
-    left_parent_atom = int(left_site.atom_idx)
-    left_parent_h = int(left_site.h_idx)
-    for depth, layer in enumerate(plan, 1):
-        frag = library.get(layer.fragment_id)
-        attach = layer.attach[0]
-        counters["splice_jobs"] += 1
-        splice = chem.splice_molecules(
-            mol,
-            chem.SiteRef(left_parent_atom, left_parent_h),
-            chem.load_molblock(frag.molblock),
-            chem.SiteRef(attach.atom_idx, attach.h_idx),
-            config.splice,
-        )
-        if not splice.ok or splice.mol is None:
-            counters["splice_fail"] += 1
-            return []
-        counters["splice_ok"] += 1
-        sources = provenance.merge_atom_sources(sources, layer.fragment_id, splice)
-        mol = splice.mol
-        last_junction = splice.junction
-        if config.xtb_filter.enabled:
-            filtered = _filter_splice_with_xtb(mol, last_junction, config, counters)
-            if filtered is None:
-                return []
-            mol = filtered
-        # 左臂删除 H 后原子索引会前移；右侧 core 位点需要同步映射
-        right_parent_atom = int(splice.merged_to_final.get(right_parent_atom, right_parent_atom))
-        right_parent_h = int(splice.merged_to_final.get(right_parent_h, right_parent_h))
-        grow = None
-        if layer.growth is not None:
-            g = layer.growth[0]
-            ga = splice.merged_to_final.get(splice.num_parent_atoms + int(g.atom_idx))
-            gh = splice.merged_to_final.get(splice.num_parent_atoms + int(g.h_idx))
-            if ga is not None and gh is not None:
-                grow = OpenSite(int(ga), int(gh), "L")
-        rec = _record_arm(
-            run_id=run_id,
-            kind=Kind.ARM.value,
-            layer=depth,
-            parent_id=last_left_id,
-            side="L",
-            fragment_id=layer.fragment_id,
-            depth_l=depth,
-            depth_r=0,
-            mol=mol,
-            sources=sources,
-            junction=last_junction,
-            open_sites=[grow] if grow is not None else [],
-            bond_type=int(last_junction.bond_type) if last_junction else 1,
-            status=Status.INTERMEDIATE.value,
-        )
-        pid = db.insert_product(rec)
-        if pid is None:
-            return []
-        db_id = int(pid)
-        counters["inserted"]["arm"] += 1
-        last_left_id = db_id
-        if grow is not None:
-            left_parent_atom, left_parent_h = grow.atom_idx, grow.h_idx
-
-    # ---- 右臂 ----
-    for depth, layer in enumerate(plan, 1):
-        frag = library.get(layer.fragment_id)
-        attach = layer.attach[1]
-        counters["splice_jobs"] += 1
-        splice = chem.splice_molecules(
-            mol,
-            chem.SiteRef(right_parent_atom, right_parent_h),
-            chem.load_molblock(frag.molblock),
-            chem.SiteRef(attach.atom_idx, attach.h_idx),
-            config.splice,
-        )
-        if not splice.ok or splice.mol is None:
-            counters["splice_fail"] += 1
-            return []
-        counters["splice_ok"] += 1
-        sources = provenance.merge_atom_sources(sources, layer.fragment_id, splice)
-        mol = splice.mol
-        last_junction = splice.junction
-        # 对称模式每层只检查一侧（左侧已在同一层过滤）；右侧不做第二次 xTB。
-        grow = None
-        if layer.growth is not None:
-            g = layer.growth[1]
-            ga = splice.merged_to_final.get(splice.num_parent_atoms + int(g.atom_idx))
-            gh = splice.merged_to_final.get(splice.num_parent_atoms + int(g.h_idx))
-            if ga is not None and gh is not None:
-                grow = OpenSite(int(ga), int(gh), "R")
-
-        parent_id = last_left_id if depth == 1 else last_right_id
-        if depth < len(plan):
-            rec = _record_arm(
-                run_id=run_id,
-                kind=Kind.ARM.value,
-                layer=len(plan),
-                parent_id=parent_id,
-                side="R",
-                fragment_id=layer.fragment_id,
-                depth_l=len(plan),
-                depth_r=depth,
-                mol=mol,
-                sources=sources,
-                junction=last_junction,
-                open_sites=[grow] if grow is not None else [],
-                bond_type=int(last_junction.bond_type) if last_junction else 1,
-                status=Status.INTERMEDIATE.value,
-            )
-            pid = db.insert_product(rec)
-            if pid is None:
-                return []
-            last_right_id = int(pid)
-            counters["inserted"]["arm"] += 1
-            if grow is not None:
-                right_parent_atom, right_parent_h = grow.atom_idx, grow.h_idx
-            continue
-
-        # 最后一个 splice 直接生成最终产物
-        props = chem.mol_properties(mol)
-        junction_atoms = (
-            [int(last_junction.parent_atom), int(last_junction.fragment_atom)]
-            if last_junction is not None
-            else []
-        )
-        assessment = assess.assess_molecule(
-            mol,
-            config.assess,
-            junction_atoms=junction_atoms,
-            context={
-                "layer": len(plan),
-                "n_fragments": len({s.fragment_id for s in sources}),
-                "bond_type": int(last_junction.bond_type) if last_junction else 1,
-            },
-        )
-        counters["assessed"] += 1
-        if assessment.status == Status.REJECT.value and not config.store_rejected:
-            counters["rejected"] += 1
-            return []
-        if config.dedupe_against_db and db.get_product_by_inchi_key(
-            str(props["inchi_key"]), kind=Kind.PRODUCT.value
-        ) is not None:
-            counters["duplicates"]["product"] += 1
-            return []
-        rec = ProductRecord(
-            run_id=run_id,
-            kind=Kind.PRODUCT.value,
-            layer=len(plan),
-            parent_id=parent_id,
-            fragment_id=layer.fragment_id,
-            depth_l=len(plan),
-            depth_r=depth,
-            smiles=str(props["smiles"]),
-            inchi_key=str(props["inchi_key"]),
-            molblock=chem.mol_to_molblock(mol),
-            formula=str(props["formula"]),
-            n_atoms=int(props["n_atoms"]),
-            n_heavy_atoms=int(props["n_heavy_atoms"]),
-            exact_mass=float(props["exact_mass"]),
-            mw=float(props["mw"]),
-            bond_type=int(last_junction.bond_type) if last_junction else 1,
-            site_parent_atom=int(last_junction.parent_site_atom) if last_junction else None,
-            site_parent_h=int(last_junction.parent_site_h) if last_junction else None,
-            site_fragment_atom=int(last_junction.fragment_site_atom) if last_junction else None,
-            site_fragment_h=int(last_junction.fragment_site_h) if last_junction else None,
-            side="R",
-            atom_sources=list(sources),
-            open_sites=[],
-            seed_json="",
-            assessment=assessment,
-            status=assessment.status,
-            created_at=utcnow_str(),
-            updated_at=utcnow_str(),
-        )
-        pid = db.insert_product(rec)
-        if pid is None:
-            counters["duplicates"]["product"] += 1
-            return []
-        counters["inserted"]["product"] += 1
-        counters["final_ids"].append(int(pid))
-        return [int(pid)]
 
 
 def run_symmetric_assembly(
@@ -615,14 +673,8 @@ def run_symmetric_assembly(
         open_h = [_core_site_h_count(seed.mol, s) for s in seed.open_sites]
         if len(set(open_h)) != 1:
             raise ValueError(f"core 两个对称开放位点的 H 数不一致：{open_h}")
-        plans = _enumerate_plans(config, library, open_h[0], max_plans=_MAX_PLANS)
-        if not plans:
-            raise ValueError("没有对称生长计划：请检查片段库是否有成对对称位点")
-        if config.max_states_per_layer:
-            plans = plans[: int(config.max_states_per_layer)]
-            stats["truncated"] = len(plans) >= int(config.max_states_per_layer)
         if progress:
-            progress({"event": "run_start", "symmetric": True, "run_id": run_id, "plans": len(plans)})
+            progress({"event": "run_start", "symmetric": True, "run_id": run_id, "mode": "job_search"})
 
         db.create_run(run_id, config_to_dict(config))
         now = utcnow_str()
@@ -657,14 +709,11 @@ def run_symmetric_assembly(
         core_id = int(pid)
         counters["inserted"]["core"] += 1
 
-        for idx, plan in enumerate(plans):
-            _build_for_plan(db, library, config, seed, core_id, core_spec, plan, run_id, counters)
-            if config.max_products is not None and counters["inserted"]["product"] >= int(config.max_products):
-                stats["truncated"] = True
-                break
-            if progress and idx % 10 == 0:
-                progress({"event": "plan_done", "done": idx + 1, "total": len(plans),
-                          "products": counters["inserted"]["product"]})
+        search = SymmetricJobSearch(
+            db, library, config, seed, core_id, run_id, counters, progress=progress
+        )
+        search.run()
+        stats["truncated"] = search.truncated
         stats.update(counters)
         stats["final_products"] = counters["inserted"]["product"]
         stats["elapsed_sec"] = time.perf_counter() - started
