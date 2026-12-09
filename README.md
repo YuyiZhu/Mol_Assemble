@@ -148,6 +148,7 @@ molecule_assemble/
 ├── controls/                    # JSON 控制文件与字段说明
 ├── scripts/                     # 开发/部署/辅助脚本
 │   ├── dev.sh                   # uv sync + pytest + ruff
+│   ├── dedupe_csv.py            # CSV 分子去重（InChIKey；不写 DB）
 │   ├── deploy.sh                # 构建 bundle 并传输到服务器
 │   ├── run_assembly_from_control.py
 │   ├── export_products.py
