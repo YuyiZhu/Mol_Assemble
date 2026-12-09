@@ -128,3 +128,16 @@ SQLite（WAL，schema v2）四张业务表：
 - 对称模式暂不支持与 xTB 过滤同时启用；
 - 全片段两层组合的组合数极大，必须用 caps 或服务器批处理；
 - SQLite 单写者；大规模并行写库应分库/分批。
+
+## 9. 环境管理（uv）
+
+项目使用 **uv** 管理虚拟环境与依赖，`uv.lock` 锁定完整依赖图（Python 3.11）。
+
+```bash
+uv sync --group dev     # 创建 .venv，安装项目 + pytest + ruff
+uv run pytest tests/ -q
+uv run ruff check src/molassembly scripts
+uv run molassembly --help
+```
+
+`pyproject.toml` 中 `[dependency-groups].dev` 定义开发依赖，`[tool.uv].default-groups = ["dev"]` 使默认同步包含 dev 组。若缓存目录只读，可设置 `UV_CACHE_DIR=$PWD/.uv-cache`。

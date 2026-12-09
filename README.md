@@ -125,7 +125,8 @@
 ```
 molecule_assemble/
 ├── README.md                    # 项目介绍、安装、快速开始
-├── pyproject.toml               # src-layout 打包、pytest 与 console script 配置
+├── pyproject.toml               # src-layout 打包、pytest、ruff 与 dependency-groups
+├── uv.lock                      # uv 锁定的完整依赖图
 ├── src/
 │   ├── main.py                  # 应用入口（包装 molassembly.cli）
 │   └── src/molassembly/             # 业务包
@@ -146,7 +147,7 @@ molecule_assemble/
 │       └── __init__.py / __main__.py
 ├── controls/                    # JSON 控制文件与字段说明
 ├── scripts/                     # 开发/部署/辅助脚本
-│   ├── dev.sh                   # 创建 venv、安装、跑测试
+│   ├── dev.sh                   # uv sync + pytest + ruff
 │   ├── deploy.sh                # 构建 bundle 并传输到服务器
 │   ├── run_assembly_from_control.py
 │   ├── export_products.py
@@ -175,7 +176,8 @@ molecule_assemble/
 |---|---|
 | Python | **3.11+**（`pyproject.toml` `requires-python = ">=3.11"`） |
 | 运行依赖 | `rdkit>=2025.9.3`、`numpy>=1.26`（**仅标准库 + rdkit + numpy**，无其他运行时依赖） |
-| 开发/测试 | `pytest>=8` |
+| 开发/测试 | `pytest>=8`、`ruff`（由 uv dev 组安装） |
+| 环境管理 | **uv**（推荐；`uv.lock` 锁定依赖） |
 | 网络 | 不需要；测试离线运行 |
 
 ```bash
@@ -187,16 +189,27 @@ python3 -c "import rdkit, numpy; print('rdkit', rdkit.__version__)"
 ```bash
 cd molecule_assemble
 
-# 方式 A：从源码目录运行（无需安装；src-layout）
+# 方式 A（推荐）：uv 管理虚拟环境与依赖；uv.lock 保证可复现
+# 安装 uv 后（https://docs.astral.sh/uv/）
+uv sync --group dev
+uv run molassembly --help
+uv run python -m molassembly.cli --help
+uv run pytest tests/ -q
+uv run ruff check src/molassembly scripts
+
+# 若 ~/.cache 不可写，可把缓存放到项目内（已 gitignore）
+UV_CACHE_DIR="$PWD/.uv-cache" uv sync --group dev
+
+# 方式 B：不安装，直接源码运行（需要自行有 rdkit/numpy 环境）
 PYTHONPATH=src python3 -m molassembly.cli --help
 PYTHONPATH=src python3 -m molassembly --help   # 等价入口
 PYTHONPATH=src python3 src/main.py --help     # 入口包装
 
-# 方式 B：以可编辑模式安装（获得 `molassembly` 命令入口；--no-deps 避免联网解析依赖）
+# 方式 C：pip 可编辑安装（不通过 uv 时使用）
 python3 -m pip install -e . --no-deps
 molassembly --help
 
-# 方式 C：构建 wheel（离线分发/离线安装，已验证可构建）
+# 方式 D：构建 wheel（离线分发/离线安装，已验证可构建）
 python3 -m pip wheel --no-deps .
 python3 -m pip install ./molassembly-0.2.0-py3-none-any.whl --no-deps
 molassembly --version
@@ -552,7 +565,7 @@ with Database("demo_output/molassembly.db") as db:
 cd molecule_assemble
 
 # 全量测试（离线，pytest；pyproject 已配置 testpaths=["tests"]）
-python3 -m pytest tests/ -q
+uv run pytest tests/ -q
 python3 -m pytest -q
 
 # 按模块运行
@@ -571,7 +584,7 @@ python3 -m pytest tests/test_core.py -q
 python3 -m pytest tests/test_cli.py -q
 ```
 
-当前测试套件共 **200 个测试全部通过**（`python3 -m pytest tests/ -q`；collect 分项：chem 27 / assess 44 / db 29 / assembly 22 / provenance 13 / fragments 11 / cli 13 / config 8 / identity 9 / original_repo 2 / prep 8 / pipeline 9 / core 5）。约定：测试离线、快速（单文件 < 30 s）、使用 `tmp_path`、不写项目目录外文件。
+当前测试套件共 **200 个测试全部通过**（`uv run pytest tests/ -q`；collect 分项：chem 27 / assess 44 / db 29 / assembly 22 / provenance 13 / fragments 11 / cli 13 / config 8 / identity 9 / original_repo 2 / prep 8 / pipeline 9 / core 5）。约定：测试离线、快速（单文件 < 30 s）、使用 `tmp_path`、不写项目目录外文件。
 
 **性能基准**（方法学与指标定义见 [docs/04_benchmark.md](docs/04_benchmark.md)；原始数据待 `docs/04_benchmark_data.md`）：
 
@@ -591,7 +604,7 @@ python3 scripts/benchmark.py --out docs/04_benchmark_data.md
 
 **已实现并经过集成验证（以代码为准）**：数据模型/配置（`models.py`/`config.py`）、单步拼接与位点识别（`chem.py`）、片段库（`fragments.py`）、**CSV 片段提供流水线（`pipeline.py` 状态机 + `prep.py` 两阶段 3D + `core.py` 核心自动提取）**、多套唯一标识/多语义去重键（`identity.py`）、结构评估（`assess.py`）、SQLite 数据层（`db.py`，schema v2 + `existing_smiles` 兜底去重 + `fragment_ingest_rows`）、逐层并行组合（`assembly.py`，支持 `--core-units auto`）、溯源/回放/导出（`provenance.py`）、命令行（`cli.py` + `__main__.py`，新增 `identify`/`fragments ingest/ingest-log/export/validate`/`core suggest/extract`）、示例片段与配置生成（`examples.py` + `scripts/make_examples.py`）。
 
-本轮要点：**身份计算剔除 3D 构象/atom map**（InChI 不再因构象差异产生不同 key）；InChI 失败时最终产物跨 run 去重使用 canonical SMILES 兜底；**原仓库清理**：预组合产物与原型源码均已删除、不再随项目分发，仅保留两个输入片段于 `examples/original_repo/`（见「已知限制」）；**CSV 片段提供流水线**：增量导入状态机 + 片段级 InChIKey 去重 + ETKDG/力场/xTB 两阶段 3D（xTB 可选、auto 回退）+ `core suggest/extract` 自动核心 + `assembly run --core-units auto`；**回放校验**模拟 arm molblock 跨进程序列化边界（修复新手性中心回放误报 InChIKey mismatch）；**中间态评估**新增 `assembly run --assess-intermediates`（core + arm 一起评估）；`python3 -m molassembly.cli demo --workdir /tmp/demo_test --layers 2 --workers 4 --force` 已由项目维护者端到端验证通过（片段→组合→评估→去重→查询→追溯回放→导出，4568 拼接/2078 产物/570 arm）；`python3 -m pip wheel --no-deps .` 可构建 `molassembly-0.2.0` wheel，安装后 `molassembly --help` 可用；`python3 -m pytest tests/ -q` 当前 **200 passed**。
+本轮要点：**身份计算剔除 3D 构象/atom map**（InChI 不再因构象差异产生不同 key）；InChI 失败时最终产物跨 run 去重使用 canonical SMILES 兜底；**原仓库清理**：预组合产物与原型源码均已删除、不再随项目分发，仅保留两个输入片段于 `examples/original_repo/`（见「已知限制」）；**CSV 片段提供流水线**：增量导入状态机 + 片段级 InChIKey 去重 + ETKDG/力场/xTB 两阶段 3D（xTB 可选、auto 回退）+ `core suggest/extract` 自动核心 + `assembly run --core-units auto`；**回放校验**模拟 arm molblock 跨进程序列化边界（修复新手性中心回放误报 InChIKey mismatch）；**中间态评估**新增 `assembly run --assess-intermediates`（core + arm 一起评估）；`python3 -m molassembly.cli demo --workdir /tmp/demo_test --layers 2 --workers 4 --force` 已由项目维护者端到端验证通过（片段→组合→评估→去重→查询→追溯回放→导出，4568 拼接/2078 产物/570 arm）；`python3 -m pip wheel --no-deps .` 可构建 `molassembly-0.2.0` wheel，安装后 `molassembly --help` 可用；`uv run pytest tests/ -q` 当前 **200 passed**。
 
 **当前偶联化学规则（v0.2.3）**：结合位点仅允许**碳原子**、**甲基（CH3）不作为位点**；新键键级由两位点 H 数决定：**1H+1H → 单键，2H+2H → 双键，1H+2H（或其它不匹配）不成键**；**2H+2H 还要求两位点碳均为饱和 C（成键前不含双键/芳香键）**，不饱和 2H 碳（如 =CH2）不再作为有效位点；非碳/甲基/乙基 CH2 位点直接拒绝；乙基上的 2H 碳（R–CH2–CH3）同样不作位点。**每个新键独立判定：core/中间体的左、右两侧可以一侧单键、另一侧双键**（例如左侧 1H 端基成单键、右侧 2H 端基成双键），不要求整个分子所有新键同型。 **对称组合模式**（`assembly run --symmetric`）：CORE 取对称位点（1 个或 2 个相同 fragment），两臂使用相同 fragment 的对称位点逐层生长，只枚举 C2 对称产物。
 

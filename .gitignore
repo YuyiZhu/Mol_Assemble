@@ -30,3 +30,6 @@ USAGE.md
 # Secrets / local downloads
 .ssh_askpass.sh
 *.deb
+
+# uv local cache
+.uv-cache/
