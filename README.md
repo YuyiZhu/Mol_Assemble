@@ -427,6 +427,21 @@ uv run python scripts/export_products.py \
   --out-sdf products.sdf --out-csv products.csv --out-png products.png
 ```
 
+### 随机抽取产物几何文件
+
+从组合数据库随机抽 N 个最终产物，把数据库里的 3D 坐标写成 SDF/MOL/XYZ：
+
+```bash
+uv run python scripts/random_sample_geometries.py \
+  --db runs/example_csv_pipeline/products.db \
+  --count 20 --out-dir runs/sampled_geometries \
+  --seed 42 --format sdf \
+  --manifest runs/sampled_geometries/manifest.csv
+```
+
+支持 `--run-id latest|all|<id>`、`--status pass|warn|reject`、`--formula`、`--min-score`；
+`--format` 可选 `sdf` / `mol` / `xyz`；默认不会覆盖已有文件，使用 `--overwrite` 覆盖。
+
 完整字段说明另见 [controls/README.md](controls/README.md)。
 
 ---
@@ -463,6 +478,7 @@ molecule_assemble/
 │   ├── deploy.sh                # 构建 bundle 并传输到服务器
 │   ├── run_assembly_from_control.py
 │   ├── export_products.py
+│   ├── random_sample_geometries.py  # 从产物 DB 随机抽样 3D 几何文件
 │   ├── make_examples.py / benchmark.py / build_report.py
 ├── docs/
 │   ├── architecture.md          # 架构说明（分层/数据流/扩展点）
