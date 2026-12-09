@@ -12,7 +12,7 @@
 | `prod_db` | 组合产物 DB；不存在自动创建 |
 | `clean` | true 时运行前删除 **prod_db**（不删 frag_db；默认 false） |
 | `fragments` | 从 frag_db 导入 prod_db 的片段 ID；`"all"` 全部 |
-| `ingest` | 可选：`method`（默认 ff）/`workers`/`smiles_col`/`name_col`/`id_col` |
+| `ingest` | 可选：`method`（默认 ff）/`workers`/`smiles_col`/`name_col`/`id_col`/`xtb_bin`/`xtb_gfn`/`require_xtb` 等 |
 | `auto_core` | 自动对称 core：`types` / `max_per_type` |
 | `assembly` | 组合参数（core/layers/fragment_ids/symmetric/max_products 等） |
 | `output` | 可选；组合阶段建议不写，只存 DB |

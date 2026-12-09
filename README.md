@@ -371,6 +371,9 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 | `seed` | `0xF00D` | ETKDG 随机种子 |
 | `limit` | 全部 | 只处理前 N 行（调试） |
 | `overwrite` | `false` | 重复片段是否覆盖旧 3D |
+| `xtb_bin` | `xtb` | xTB 可执行文件（PATH/绝对路径） |
+| `xtb_gfn` | `2` | 片段 3D xTB 的 GFN 版本（可选 0/1/2） |
+| `xtb_timeout_sec` | `900` | 单片段 xTB 超时 |
 | `require_xtb` | `false` | xTB 不可用时是否 FAILED 而不是回退力场 |
 
 `ingest` 可省略；默认 FF/MMFF、`id` 自动识别、片段跨批次按 InChIKey 去重。
@@ -380,7 +383,7 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `types` | `["single","double"]` | 搜索单片段 core / 双片段 core |
-| `max_per_type` | `1` | 每种类型最多保留几个候选 core；设为 `"all"` / `null` 表示不限制 |
+| `max_per_type` | `1` | 每种类型最多保留几个候选 core；`"all"` / `null` 表示不限制 |
 
 自动 core 会从 `prod_db` 片段库中选对称位点；每种 core 单独跑一次 run，结果都写入 `prod_db`。
 如果不用自动 core，可在 `assembly.core` 中写 `units/joins/join_bond_type/open_sites`。
@@ -411,7 +414,8 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 > 左侧二面角检查，再右 splice → xTB → 右侧二面角检查。任一侧超
 > `max_dihedral_deg` 或 xTB 失败时，只淘汰当前候选片段 job，保留父状态并继续
 > 尝试其他片段；统计写入 `stats.xtb_opt / xtb_rejected / xtb_fail`。
-> 每层最多调用 2 次 xTB（左侧/右侧各一次）。大库两层仍建议限制
+> 两片段 core 的 join 本身也会单独做一次 xTB 优化+二面角检查；每层左右各一次。
+> 对称模式目前不并行组装（`n_workers` 只对片段导入/普通模式有效），`assess_intermediates` 也暂不作用于对称中间态。大库两层仍建议限制
 > `auto_core.max_per_type`、`max_states_per_layer`、`max_products` 或片段子集。
 >
 > 全片段两层组合增长极快，务必设置 caps 或只选片段子集。

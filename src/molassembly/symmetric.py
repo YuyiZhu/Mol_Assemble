@@ -670,6 +670,40 @@ def run_symmetric_assembly(
             raise ValueError("symmetric 模式要求 layers >= 1")
 
         seed, core_spec = _prepare_core(config, library)
+        # 两片段 core 本身也是一次 splice；启用 xTB 时同样做一次几何优化与二面角检查。
+        if config.xtb_filter.enabled and seed.join_junction is not None:
+            from . import prep as prep_mod
+
+            core_cfg = PrepConfig(
+                method="xtb",
+                xtb_bin=str(config.xtb_filter.xtb_bin),
+                xtb_gfn=str(config.xtb_filter.gfn),
+                xtb_timeout_sec=float(config.xtb_filter.timeout_sec),
+                require_xtb=True,
+            )
+            opt_mol, _, _, xtb_error = prep_mod.optimize_with_xtb(seed.mol, core_cfg)
+            if opt_mol is None:
+                raise ValueError(f"两片段 core xTB 优化失败：{xtb_error}")
+            angle, definition = chem.junction_dihedral(
+                opt_mol, int(seed.join_junction.parent_atom), int(seed.join_junction.fragment_atom)
+            )
+            if angle is not None and angle > float(config.xtb_filter.max_dihedral_deg):
+                counters["xtb_rejected"] += 1
+                raise ValueError(
+                    "两片段 core 连接位点二面角超阈值："
+                    f"{angle:.2f} > {config.xtb_filter.max_dihedral_deg:g} ({definition})"
+                )
+            counters["xtb_opt"] += 1
+            props = chem.mol_properties(opt_mol)
+            seed.mol = opt_mol
+            seed.molblock = chem.mol_to_molblock(opt_mol)
+            seed.smiles = str(props["smiles"])
+            seed.inchi_key = str(props["inchi_key"])
+            seed.formula = str(props["formula"])
+            seed.mw = float(props["mw"])
+            seed.exact_mass = float(props["exact_mass"])
+            seed.n_atoms = int(props["n_atoms"])
+            seed.n_heavy_atoms = int(props["n_heavy_atoms"])
         open_h = [_core_site_h_count(seed.mol, s) for s in seed.open_sites]
         if len(set(open_h)) != 1:
             raise ValueError(f"core 两个对称开放位点的 H 数不一致：{open_h}")
