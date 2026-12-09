@@ -1,0 +1,24 @@
+{
+  "description": "示例：CSV -> 片段库 -> 自动单/双 core 的 2 层对称组合 -> 产物库（只写 DB）",
+  "input_csv": "examples/fragments.csv",
+  "frag_db": "runs/example_csv_pipeline/fragments.db",
+  "prod_db": "runs/example_csv_pipeline/products.db",
+  "clean": true,
+  "fragments": "all",
+  "ingest": {
+    "method": "ff",
+    "workers": 4
+  },
+  "auto_core": {
+    "types": ["single", "double"],
+    "max_per_type": 1
+  },
+  "assembly": {
+    "layers": 2,
+    "symmetric": true,
+    "n_workers": 4,
+    "max_states_per_layer": 120,
+    "max_products": 200,
+    "dedupe_against_db": false
+  }
+}

@@ -8,16 +8,18 @@
 
 from __future__ import annotations
 
+import csv
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import provenance
 from .assembly import AssemblyRunResult, run_assembly
-from .config import AssemblyConfig, assembly_config_from_dict
+from .config import AssemblyConfig, IngestConfig, PrepConfig, assembly_config_from_dict
 from .db import Database
 from .export import ProductExporter
 from .fragments import FragmentLibrary
+from .pipeline import FragmentIngestor
 from .models import ProductRecord
 from .symmetric import AutoCoreSelector
 
@@ -34,6 +36,7 @@ class ControlRunReport:
     run_ids: list[str] = field(default_factory=list)
     imported_fragments: list[str] = field(default_factory=list)
     auto_cores: list[str] = field(default_factory=list)
+    ingest_summary: dict = field(default_factory=dict)
     products: list[ProductRecord] = field(default_factory=list)
     verification_ok: int = 0
     error: str | None = None
@@ -68,12 +71,21 @@ class ControlFileRunner:
         if not self.control_path.exists():
             raise FileNotFoundError(f"控制文件不存在: {self.control_path}")
         self.control: dict = json.loads(self.control_path.read_text(encoding="utf-8"))
-        self.source_db = self._resolve(self.control.get("source_db"))
-        self.target_db_path = self._resolve(self.control.get("db"))
-        if not self.source_db or not self.target_db_path:
-            raise ControlFileError("控制文件缺少 source_db 或 db")
-        if not self.source_db.exists():
-            raise ControlFileError(f"source_db 不存在: {self.source_db}")
+        self.input_csv = self._resolve(self.control.get("input_csv") or self.control.get("csv"))
+        # 新格式：frag_db + prod_db；兼容旧格式：source_db + db
+        self.target_db_path = self._resolve(self.control.get("prod_db") or self.control.get("db"))
+        frag_db = self._resolve(self.control.get("frag_db") or self.control.get("source_db"))
+        if not self.target_db_path:
+            raise ControlFileError("控制文件缺少 prod_db（或旧字段 db）")
+        if self.input_csv and frag_db is None:
+            frag_db = self.target_db_path.with_name(self.target_db_path.stem + "_fragments.db")
+        if not self.input_csv and frag_db is None:
+            raise ControlFileError("控制文件需要 frag_db/source_db 或 input_csv")
+        self.source_db = frag_db
+        if self.input_csv and self.source_db.resolve() == self.target_db_path.resolve():
+            raise ControlFileError("input_csv 模式下 frag_db 与 prod_db 必须是不同的数据库")
+        if not self.input_csv and not self.source_db.exists():
+            raise ControlFileError(f"frag_db/source_db 不存在: {self.source_db}")
 
     @staticmethod
     def _resolve(path: str | None) -> Path | None:
@@ -85,6 +97,53 @@ class ControlFileRunner:
             target = Path(str(db_path) + suffix)
             if target.exists():
                 target.unlink()
+
+    def _ingest_csv(self) -> dict:
+        """把 ``input_csv`` 导入 ``frag_db``；CSV 列可自动识别。
+
+        默认使用 MMFF 力场（不依赖外部 xTB）；可用控制文件 ``ingest`` 字段覆盖：
+        ``method`` / ``workers`` / ``smiles_col`` / ``name_col`` / ``id_col``。
+        """
+        assert self.input_csv is not None
+        if not self.input_csv.exists():
+            raise ControlFileError(f"input_csv 不存在: {self.input_csv}")
+        ingest_data = dict(self.control.get("ingest") or {})
+        with self.input_csv.open(newline="", encoding="utf-8-sig") as handle:
+            header = next(csv.reader(handle), [])
+        lower = {str(name).lower(): name for name in header}
+        smiles_col = ingest_data.get("smiles_col") or lower.get("smiles", "smiles")
+        if smiles_col not in header:
+            raise ControlFileError(f"input_csv 缺少 smiles 列；实际列：{header}")
+        id_col = ingest_data.get("id_col", "")
+        if not id_col and "id" in lower:
+            id_col = lower["id"]
+        name_col = ingest_data.get("name_col", "")
+        if not name_col and "name" in lower:
+            name_col = lower["name"]
+        config = IngestConfig(
+            smiles_col=str(smiles_col),
+            name_col=str(name_col),
+            id_col=str(id_col),
+            prep=PrepConfig(
+                method=str(ingest_data.get("method", "ff")),
+                n_workers=int(ingest_data.get("workers", 8)),
+            ),
+        )
+        self.source_db.parent.mkdir(parents=True, exist_ok=True)
+        db = Database(self.source_db)
+        try:
+            report = FragmentIngestor(db, config).run(self.input_csv)
+            summary = report.summary()
+            return {
+                "run_id": report.run_id,
+                "n_rows": report.n_rows,
+                "added": report.added,
+                "duplicates": report.duplicates,
+                "failed": report.failed,
+                "counts": dict(report.counts),
+            }
+        finally:
+            db.close()
 
     def _import_fragments(self, source: Database, target: Database) -> list[str]:
         spec = self.control.get("fragments")
@@ -133,6 +192,8 @@ class ControlFileRunner:
         if self.control.get("clean", False):
             self._remove_db_files(self.target_db_path)
         self.target_db_path.parent.mkdir(parents=True, exist_ok=True)
+        if self.input_csv is not None:
+            report.ingest_summary = self._ingest_csv()
         source = Database(self.source_db, create=False)
         target = Database(self.target_db_path)
         try:
