@@ -14,6 +14,7 @@
 - [组合语义](#组合语义)
 - [系统架构](#系统架构)
 - [数据库结构](#数据库结构)
+- [用控制文件运行完整流程](#用控制文件运行完整流程)
 - [目录结构](#目录结构)
 - [快速开始](#快速开始)
 - [Python API 快速示例](#python-api-快速示例)
@@ -277,6 +278,149 @@ WHERE kind='product' AND formula='C64H34N10O10';
 `molblock` 通常占数据库体积的绝大部分（每个 core/arm/product 节点都保存完整 3D 结构）；
 `atom_sources_json` 和 `assessment_json` 是次要占用。只保留最终产物、不保留中间态可显著减小 DB；
 需要 SDF/CSV/PNG 时使用 `scripts/export_products.py` 按需导出，不必在组合阶段生成文件。
+
+---
+
+## 用控制文件运行完整流程
+
+只需要一个 JSON 控制文件，即可完成：
+
+```text
+input_csv → frag_db（片段库，3D + 去重）→ prod_db（导入片段）
+          → 自动/指定 core → 对称/普通组合 → 只写 SQLite
+```
+
+入口脚本：`scripts/run_assembly_from_control.py`；核心实现：`src/molassembly/control.py`。
+
+### 示例
+
+示例文件：[controls/example_csv_to_products.json](controls/example_csv_to_products.json)
+
+```json
+{
+  "description": "CSV -> 片段库 -> 自动单/双 core 的 2 层对称组合 -> 产物库",
+  "input_csv": "examples/fragments.csv",
+  "frag_db": "runs/example_csv_pipeline/fragments.db",
+  "prod_db": "runs/example_csv_pipeline/products.db",
+  "clean": true,
+  "fragments": "all",
+  "ingest": {
+    "method": "ff",
+    "workers": 4
+  },
+  "auto_core": {
+    "types": ["single", "double"],
+    "max_per_type": 1
+  },
+  "assembly": {
+    "layers": 2,
+    "symmetric": true,
+    "n_workers": 4,
+    "max_states_per_layer": 120,
+    "max_products": 200,
+    "dedupe_against_db": false
+  }
+}
+```
+
+运行：
+
+```bash
+uv run python scripts/run_assembly_from_control.py controls/example_csv_to_products.json
+```
+
+执行顺序：
+
+1. `input_csv` 导入 `frag_db`，生成 3D 片段库；已有片段按 InChIKey 去重；
+2. 从 `frag_db` 导入 `fragments` 指定的片段到 `prod_db`；
+3. 在 `prod_db` 的片段库上自动选择对称 core（或使用显式 core）；
+4. 按 `layers` / `symmetric` / caps 运行组合；
+5. 最终产物写入 `prod_db` 的 `products` 表；默认不生成 CSV/SDF/PNG。
+
+### 顶层参数
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `description` | — | 备注，运行器忽略 |
+| `input_csv` | — | 可选；CSV 片段文件，至少含 `smiles` 列 |
+| `frag_db` | — | 片段库 DB；不存在自动创建 |
+| `prod_db` | — | 组合产物 DB；不存在自动创建 |
+| `source_db` / `db` | — | 旧字段，兼容旧控制文件 |
+| `clean` | `false` | true 时运行前删除 **prod_db**（不删 frag_db） |
+| `fragments` | — | `"all"` 或片段 ID 列表；决定从 frag_db 导入哪些片段 |
+| `ingest` | — | CSV→片段库的可选参数，见下表 |
+| `auto_core` | — | 自动对称 core；不写则用 `assembly.core` |
+| `assembly` | — | 组合参数，见下表 |
+| `output` | — | 可选导出 `sdf`/`csv`/`png`；组合阶段建议不写 |
+| `run_id` | 自动 | 可选，指定本次 run ID |
+
+路径均相对于执行命令的当前目录（通常是项目根目录）。
+
+### `ingest`：CSV → 片段库
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `method` | `ff` | `ff` / `auto` / `xtb` / `none` |
+| `workers` | `8` | 片段 3D 获取/优化并行进程数 |
+| `smiles_col` | `smiles` | SMILES 列名（大小写不敏感自动识别） |
+| `name_col` | 自动 | 名称列；CSV 没有则留空 |
+| `id_col` | 自动 | `id` 列自动作为 fragment_id |
+| `site_elements` | `("C",)` | 允许的偶联位点元素，可传 `"C,N,O"` 或列表 |
+| `include_methyl` | `false` | 是否把 CH3 当位点；默认排除 |
+| `ff` | `MMFF` | `MMFF` / `UFF` |
+| `seed` | `0xF00D` | ETKDG 随机种子 |
+| `limit` | 全部 | 只处理前 N 行（调试） |
+| `overwrite` | `false` | 重复片段是否覆盖旧 3D |
+| `require_xtb` | `false` | xTB 不可用时是否 FAILED 而不是回退力场 |
+
+`ingest` 可省略；默认 FF/MMFF、`id` 自动识别、片段跨批次按 InChIKey 去重。
+
+### `auto_core`：自动对称 core
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `types` | `["single","double"]` | 搜索单片段 core / 双片段 core |
+| `max_per_type` | `1` | 每种类型最多保留几个候选 core |
+
+自动 core 会从 `prod_db` 片段库中选对称位点；每种 core 单独跑一次 run，结果都写入 `prod_db`。
+如果不用自动 core，可在 `assembly.core` 中写 `units/joins/join_bond_type/open_sites`。
+
+### `assembly`：组合参数
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `layers` | `2` | 每个臂延伸层数 |
+| `symmetric` | `false` | 开启 C2 对称组合 |
+| `fragment_ids` | `null` | 参与组合的片段；null=全部 |
+| `core` | — | 显式 core（`units`/`joins`/`join_bond_type`/`open_sites`） |
+| `n_workers` | `0` | 组合并行进程数；0=自动 |
+| `chunk_size` | `64` | 每批任务大小 |
+| `max_states_per_layer` | `null` | 每层中间态上限（防组合爆炸） |
+| `max_products` | `null` | 最终产物上限 |
+| `dedupe_against_db` | `true` | 最终产物与 prod_db 已有分子去重 |
+| `assess_intermediates` | `false` | 是否评估 core/arm |
+| `store_rejected` | `false` | reject 产物是否也入库 |
+| `min_inner_sites` | `2` | 内层片段最少位点数 |
+| `allow_terminal_monotopic` | `true` | 最外层是否允许单点片段 |
+| `growth_site_strategy` | `farthest` | `farthest` / `first` / `all` |
+| `assess` | 默认阈值 | 结构评估/评分参数 |
+| `splice` | 默认 | 拼接几何参数 |
+| `xtb_filter` | 关闭 | 每步 xTB 优化 + 二面角过滤 |
+
+> 对称模式与 `xtb_filter` 暂不能同时启用；全片段两层组合增长极快，务必设置 caps 或只选片段子集。
+
+### 组合后导出
+
+组合阶段只写 DB；需要 SDF/CSV/PNG 时：
+
+```bash
+uv run python scripts/export_products.py \
+  --db runs/example_csv_pipeline/products.db \
+  --run-id latest \
+  --out-sdf products.sdf --out-csv products.csv --out-png products.png
+```
+
+完整字段说明另见 [controls/README.md](controls/README.md)。
 
 ---
 

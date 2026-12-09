@@ -120,12 +120,24 @@ class ControlFileRunner:
         name_col = ingest_data.get("name_col", "")
         if not name_col and "name" in lower:
             name_col = lower["name"]
+        site_elements = ingest_data.get("site_elements", ("C",))
+        if isinstance(site_elements, str):
+            site_elements = tuple(x.strip() for x in site_elements.split(",") if x.strip())
+        else:
+            site_elements = tuple(str(x) for x in site_elements)
         config = IngestConfig(
             smiles_col=str(smiles_col),
             name_col=str(name_col),
             id_col=str(id_col),
+            site_elements=site_elements,
+            include_methyl=bool(ingest_data.get("include_methyl", False)),
+            limit=(int(ingest_data["limit"]) if ingest_data.get("limit") is not None else None),
+            overwrite=bool(ingest_data.get("overwrite", False)),
             prep=PrepConfig(
                 method=str(ingest_data.get("method", "ff")),
+                ff=str(ingest_data.get("ff", "MMFF")),
+                seed=int(ingest_data.get("seed", PrepConfig().seed)),
+                require_xtb=bool(ingest_data.get("require_xtb", False)),
                 n_workers=int(ingest_data.get("workers", 8)),
             ),
         )
