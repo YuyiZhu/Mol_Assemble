@@ -6,12 +6,16 @@
 
 | 字段 | 说明 |
 |---|---|
-| `source_db` | 片段来源的 molassembly DB（必填） |
-| `db` | 本次运行的目标 DB；不存在会自动创建（必填） |
-| `clean` | true 时运行前删除目标 DB（默认 false） |
-| `fragments` | 需要从 source_db 导入的片段 ID；写 `"all"` 导入全部片段；会自动加上 core.units/fragment_ids |
-| `assembly` | 直接传给 `assembly_config_from_dict` 的配置（core / layers / fragment_ids / symmetric / max_products 等） |
-| `output` | 可选；组合阶段建议**不要写**，只存 DB，事后再用 `scripts/export_products.py` 导出 |
+| `source_db` / `db` | 旧格式：片段来源 DB / 产物目标 DB |
+| `input_csv` | 可选：先把 CSV 导入片段库（自动识别 `smiles`/`id`/`name` 列） |
+| `frag_db` | 片段库 DB；不存在自动创建；有 `input_csv` 时使用 |
+| `prod_db` | 组合产物 DB；不存在自动创建 |
+| `clean` | true 时运行前删除 **prod_db**（不删 frag_db；默认 false） |
+| `fragments` | 从 frag_db 导入 prod_db 的片段 ID；`"all"` 全部 |
+| `ingest` | 可选：`method`（默认 ff）/`workers`/`smiles_col`/`name_col`/`id_col` |
+| `auto_core` | 自动对称 core：`types` / `max_per_type` |
+| `assembly` | 组合参数（core/layers/fragment_ids/symmetric/max_products 等） |
+| `output` | 可选；组合阶段建议不写，只存 DB |
 
 所有路径相对于运行命令的当前目录（通常是项目根目录）。
 
@@ -57,3 +61,36 @@ uv run python scripts/run_assembly_from_control.py controls/example_symmetric_au
 只写 `db` 指定的 SQLite；不配置 `output`，所以不会生成 CSV/SDF/PNG。复制后改
 `source_db`、`db`、`fragment_ids`、`layers`、`max_states_per_layer`、`max_products`
 等即可。
+
+
+## CSV → 片段库 → 产物库（只传控制文件）
+
+`input_csv` 模式下，运行器会依次完成：导入 CSV 到 `frag_db` → 从 frag_db 导入片段到 `prod_db` → 自动选择 core → 组合 → 只写 prod_db。
+
+示例：[`example_csv_to_products.json`](example_csv_to_products.json)
+
+```json
+{
+  "input_csv": "examples/fragments.csv",
+  "frag_db": "runs/example_csv_pipeline/fragments.db",
+  "prod_db": "runs/example_csv_pipeline/products.db",
+  "clean": true,
+  "fragments": "all",
+  "ingest": {"method": "ff", "workers": 4},
+  "auto_core": {"types": ["single", "double"], "max_per_type": 1},
+  "assembly": {"layers": 2, "symmetric": true, "n_workers": 4,
+               "max_states_per_layer": 120, "max_products": 200,
+               "dedupe_against_db": false}
+}
+```
+
+```bash
+uv run python scripts/run_assembly_from_control.py controls/example_csv_to_products.json
+```
+
+- 路径相对当前目录（通常是项目根目录）；
+- `input_csv` 的 `id` 列会自动作为 fragment_id；没有 `id` 列则自动生成；
+- 片段 3D 获取默认 `ff`（MMFF），不需要 xTB；
+- 同一 `frag_db` 可反复导入不同 CSV，InChIKey 去重；
+- 组合阶段只写 `prod_db`，需要 SDF/CSV/PNG 时再用 `export_products.py`。
+
