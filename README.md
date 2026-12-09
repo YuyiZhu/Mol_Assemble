@@ -482,6 +482,26 @@ molecule_assemble/
 
 ## 快速开始
 
+### 获取代码（新机器）
+
+```bash
+git clone https://github.com/YuyiZhu/Mol_Assemble.git
+cd Mol_Assemble
+```
+
+推荐用 **uv**（Python 3.11+）：
+
+```bash
+# 安装 uv（macOS/Linux）
+curl -LsSf https://astral.sh/uv/install.sh | sh
+
+uv sync --group dev
+uv run molassembly --version
+uv run pytest tests/ -q
+```
+
+`uv.lock` 会锁定依赖；没有 uv 时可退回 `pip`（见下方安装方式 C）。
+
 ### 0. 环境要求
 
 | 项 | 要求 |
