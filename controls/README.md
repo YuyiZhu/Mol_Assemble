@@ -44,3 +44,16 @@ python3 scripts/export_products.py --db runs/control_all_double/all_double.db --
 `fragments: "all"` 导入全部片段；`assembly.fragment_ids` 省略/null 表示片段库全部参与。
 全片段的层数增长极快，务必设置 `max_states_per_layer` / `max_products`；全库两层不适合本地全量跑。
 示例见 `controls/all_fragments_layers1.json`。
+
+## 示例控制文件
+
+可直接运行的最小示例：[`example_symmetric_auto_core.json`](example_symmetric_auto_core.json)
+
+```bash
+uv run python scripts/run_assembly_from_control.py controls/example_symmetric_auto_core.json
+```
+
+它使用 `source_db` 中的全部片段，自动选择单片段/双片段对称 core，跑 2 层对称组合，
+只写 `db` 指定的 SQLite；不配置 `output`，所以不会生成 CSV/SDF/PNG。复制后改
+`source_db`、`db`、`fragment_ids`、`layers`、`max_states_per_layer`、`max_products`
+等即可。

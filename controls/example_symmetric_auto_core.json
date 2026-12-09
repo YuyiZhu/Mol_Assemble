@@ -1,0 +1,20 @@
+{
+  "_comment": "示例控制文件：全片段、layers=2、对称组合、自动选择单/双片段 core；只写 DB，不导出文件。复制本文件后按需修改路径与 caps。",
+  "description": "example: 53 fragments, symmetric layers=2, auto single+double core, DB only",
+  "source_db": "runs/frag_20261202_ethyl_rule/frag.db",
+  "db": "runs/example_control/symmetric_auto_core.db",
+  "clean": true,
+  "fragments": "all",
+  "auto_core": {
+    "types": ["single", "double"],
+    "max_per_type": 1
+  },
+  "assembly": {
+    "layers": 2,
+    "symmetric": true,
+    "n_workers": 4,
+    "max_states_per_layer": 120,
+    "max_products": 200,
+    "dedupe_against_db": false
+  }
+}
