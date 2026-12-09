@@ -320,3 +320,45 @@ def test_verify_replay_handles_new_stereocenters_across_serialization(tmp_path):
             assert report["ok"], report["errors"]
     finally:
         db.close()
+
+
+def test_build_core_two_fragments_double_bond():
+    """两片段 core 的 2H+2H 连接应为双键；显式 join_bond_type=2 也应生效。"""
+    lib = FragmentLibrary()
+    ring = lib.add_from_smiles("环己烷", "C1CCCCC1")
+    assert ring.sites and all(site.h_count == 2 for site in ring.sites)
+    auto = provenance.build_core(
+        CoreSpec(core_id="dbl-auto", units=[ring.fragment_id, ring.fragment_id], joins=[(0, 0)]), lib
+    )
+    forced = provenance.build_core(
+        CoreSpec(
+            core_id="dbl-forced",
+            units=[ring.fragment_id, ring.fragment_id],
+            joins=[(0, 0)],
+            join_bond_type=2,
+        ),
+        lib,
+    )
+    for core in (auto, forced):
+        assert core.ok, core.error
+        assert core.join_junction is not None
+        assert core.join_junction.bond_type == 2
+        assert core.join_junction.bond_length == pytest.approx(1.34, abs=0.03)
+        seed = json.loads(core.seed_json)
+        assert seed["join_bond_type"] in (0, 2)
+
+
+def test_build_core_two_fragments_explicit_single_conflicts_with_double_sites():
+    lib = FragmentLibrary()
+    ring = lib.add_from_smiles("环己烷", "C1CCCCC1")
+    result = provenance.build_core(
+        CoreSpec(
+            core_id="conflict",
+            units=[ring.fragment_id, ring.fragment_id],
+            joins=[(0, 0)],
+            join_bond_type=1,
+        ),
+        lib,
+    )
+    assert not result.ok
+    assert "H 数规则" in result.error

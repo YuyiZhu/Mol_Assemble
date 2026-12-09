@@ -110,6 +110,9 @@ class CoreSpec:
 
     units:      片段库中的 fragment_id 列表（1 或 2 个）
     joins:      当 units 为 2 个时：[(unit0 的 site 序号, unit1 的 site 序号)]
+    join_bond_type: 两片段 core 的连接键级：
+                0 = 按两个位点 H 数自动（1H+1H→单键；2H+2H→双键）；
+                1 / 2 = 强制单键/双键（与 H 数规则不符会报错）。
     open_sites: 核心拼好后用于左右臂延伸的剩余位点序号（按片段内 site 列表顺序）；
                 None 表示自动取前两个；顺序为 [L, R]。
     """
@@ -117,6 +120,7 @@ class CoreSpec:
     core_id: str = "core"
     units: list[str] = field(default_factory=list)
     joins: list[tuple[int, int]] = field(default_factory=list)
+    join_bond_type: int = 0
     open_sites: list[int] | None = None
 
 
@@ -251,6 +255,7 @@ def core_spec_from_dict(data: dict[str, Any] | None) -> CoreSpec:
         core_id=str(data.get("core_id", "core")),
         units=[str(x) for x in data.get("units", [])],
         joins=[tuple(int(y) for y in j) for j in data.get("joins", [])],  # type: ignore[misc]
+        join_bond_type=int(data.get("join_bond_type", 0) or 0),
         open_sites=(
             [int(x) for x in data["open_sites"]]
             if data.get("open_sites") is not None

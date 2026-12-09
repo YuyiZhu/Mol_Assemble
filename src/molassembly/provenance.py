@@ -14,7 +14,7 @@ from __future__ import annotations
 import csv
 import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Iterator, Sequence
 
@@ -142,10 +142,13 @@ def build_core(
                 raise ValueError(f"core.joins 位点序号越界：{core.joins}") from exc
             mol_a = chem.load_molblock(frag_a.molblock)
             mol_b = chem.load_molblock(frag_b.molblock)
+            join_cfg = splice_config or SpliceConfig()
+            if int(core.join_bond_type or 0):
+                join_cfg = replace(join_cfg, bond_type=int(core.join_bond_type))
             splice = chem.splice_molecules(
                 mol_a, SiteRef(site_a.atom_idx, site_a.h_idx),
                 mol_b, SiteRef(site_b.atom_idx, site_b.h_idx),
-                splice_config or SpliceConfig(),
+                join_cfg,
             )
             if not splice.ok or splice.mol is None:
                 raise ValueError(f"核心两片段拼接失败：{splice.error}")
@@ -188,6 +191,7 @@ def build_core(
                 "core_id": core.core_id,
                 "units": units,
                 "joins": [list(j) for j in joins],
+                "join_bond_type": int(core.join_bond_type or 0),
                 "open_sites": [[s.atom_idx, s.h_idx, s.side] for s in open_sites],
                 "join_junction": _junction_to_dict(junction) if junction else None,
             },
@@ -514,6 +518,7 @@ def verify_provenance(db: "Database", library: FragmentLibrary, product_id: int)
                 core_id=str(seed.get("core_id", "core")),
                 units=[str(u) for u in seed.get("units", [])],
                 joins=[tuple(int(v) for v in j) for j in seed.get("joins", [])],
+                join_bond_type=int(seed.get("join_bond_type", 0) or 0),
             ),
             library,
         )
