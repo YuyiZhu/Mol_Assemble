@@ -739,7 +739,7 @@ def find_auto_symmetric_cores(
     library: FragmentLibrary,
     *,
     types: tuple[str, ...] = ("single", "double"),
-    max_per_type: int = 1,
+    max_per_type: int | None = 1,
 ) -> list[CoreSpec]:
     """从片段库自动挑选对称 core（单片段 / 双片段）。
 
@@ -781,7 +781,7 @@ def find_auto_symmetric_cores(
             if seed.ok and seed.mol is not None and _symmetric_open_pair(seed.mol, seed.open_sites):
                 singles.append((best[0], core))
         singles.sort(key=lambda item: -item[0])
-        cores.extend(core for _, core in singles[:max_per_type])
+        cores.extend(core for _, core in (singles if max_per_type is None else singles[:max_per_type]))
 
     if "double" in types:
         doubles: list[tuple[float, CoreSpec]] = []
@@ -829,7 +829,7 @@ def find_auto_symmetric_cores(
                     if found:
                         break
         doubles.sort(key=lambda item: -item[0])
-        cores.extend(core for _, core in doubles[:max_per_type])
+        cores.extend(core for _, core in (doubles if max_per_type is None else doubles[:max_per_type]))
     return cores
 
 
@@ -850,11 +850,11 @@ class AutoCoreSelector:
         library: FragmentLibrary,
         *,
         types: tuple[str, ...] = ("single", "double"),
-        max_per_type: int = 1,
+        max_per_type: int | None = 1,
     ) -> None:
         self.library = library
         self.types = types
-        self.max_per_type = int(max_per_type)
+        self.max_per_type = max_per_type
 
     def select(self) -> list[CoreSpec]:
         """返回按对称性/位点距离挑选出的 core 列表。"""

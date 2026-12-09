@@ -213,7 +213,11 @@ class ControlFileRunner:
             auto = self.control.get("auto_core")
             if auto:
                 types = tuple(auto.get("types", ["single", "double"])) if isinstance(auto, dict) else ("single", "double")
-                max_per_type = int(auto.get("max_per_type", 1)) if isinstance(auto, dict) else 1
+                raw_limit = auto.get("max_per_type", 1) if isinstance(auto, dict) else 1
+                if raw_limit in ("all", "*", None):
+                    max_per_type = None
+                else:
+                    max_per_type = int(raw_limit)
                 cores = AutoCoreSelector(library, types=types, max_per_type=max_per_type).select()
                 if not cores:
                     raise ControlFileError("auto_core 未从片段库找到对称 core")

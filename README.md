@@ -380,7 +380,7 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `types` | `["single","double"]` | 搜索单片段 core / 双片段 core |
-| `max_per_type` | `1` | 每种类型最多保留几个候选 core |
+| `max_per_type` | `1` | 每种类型最多保留几个候选 core；设为 `"all"` / `null` 表示不限制 |
 
 自动 core 会从 `prod_db` 片段库中选对称位点；每种 core 单独跑一次 run，结果都写入 `prod_db`。
 如果不用自动 core，可在 `assembly.core` 中写 `units/joins/join_bond_type/open_sites`。
