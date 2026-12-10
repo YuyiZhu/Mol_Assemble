@@ -135,7 +135,7 @@ class XtbFilterConfig:
 
     enabled: bool = False
     xtb_bin: str = "xtb"             # xTB 可执行文件（PATH 或绝对路径）
-    gfn: str = "1"                   # 用户要求：GFN1-xTB
+    gfn: str = "1"                   # GFN 版本：0/1/2；"ff" = GFN-FF（--gfnff）
     max_dihedral_deg: float = 60.0   # 连接位点二面角阈值（度）
     timeout_sec: float = 600.0       # 单次 xTB 优化超时
     require_xtb: bool = True         # 启用时 xTB 不可用 → 运行前直接报错
@@ -197,7 +197,7 @@ class PrepConfig:
     ff_max_iters: int = 500
     seed: int = 0xF00D              # ETKDG 随机种子（同 SMILES 可复现）
     xtb_bin: str = "xtb"            # xTB 可执行文件名/绝对路径
-    xtb_gfn: str = "2"              # xTB GFN 版本：0/1/2
+    xtb_gfn: str = "2"              # xTB GFN 版本：0/1/2；"ff" = GFN-FF（--gfnff）
     xtb_extra_args: tuple[str, ...] = ()   # 追加给 xtb 的参数，如 ("--alpb","water")
     xtb_timeout_sec: float = 900.0
     require_xtb: bool = False       # True 时 xTB 不可用/失败 → 该片段 FAILED；False 则回退力场

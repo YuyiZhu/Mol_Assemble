@@ -165,12 +165,14 @@ def optimize_with_xtb(
         workdir = Path(tmp)
         input_path = workdir / "input.xyz"
         input_path.write_text(xyz, encoding="utf-8")
-        cmd = [
-            _resolve_xtb_bin(config.xtb_bin),
-            "--opt",
-            "--gfn", str(config.xtb_gfn),
-            "--chrg", str(charge),
-        ]
+        gfn = str(config.xtb_gfn).strip().lower()
+        cmd = [_resolve_xtb_bin(config.xtb_bin), "--opt"]
+        if gfn in {"ff", "gfnff", "gfn-ff", "gnff"}:
+            # xTB 的 GFN-FF 不是 --gfn 0，而是独立的 --gfnff 开关
+            cmd.append("--gfnff")
+        else:
+            cmd.extend(["--gfn", str(config.xtb_gfn)])
+        cmd.extend(["--chrg", str(charge)])
         if uhf > 0:
             cmd.extend(["--uhf", str(uhf)])
         cmd.extend(str(arg) for arg in config.xtb_extra_args)

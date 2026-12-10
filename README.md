@@ -408,7 +408,7 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 | `growth_site_strategy` | `farthest` | `farthest` / `first` / `all` |
 | `assess` | 默认阈值 | 结构评估/评分参数 |
 | `splice` | 默认 | 拼接几何参数 |
-| `xtb_filter` | 关闭 | 每步 xTB 优化 + 二面角过滤（与 `ff_filter` 互斥） |
+| `xtb_filter` | 关闭 | 每步 xTB 优化 + 二面角过滤（与 `ff_filter` 互斥）；`gfn:"ff"` 使用 xTB 的 GFN-FF（`--gfnff`） |
 | `ff_filter` | 关闭 | 每步 MMFF/UFF 优化 + 二面角过滤，`{"enabled":true,"ff":"MMFF","max_dihedral_deg":60,"max_iters":500}`；快于 xTB |
 
 > **对称模式的 xTB 过滤**：按候选片段 job 递归搜索；每层先左 splice → xTB →
@@ -417,6 +417,10 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 > 尝试其他片段；统计写入 `stats.xtb_opt / xtb_rejected / xtb_fail`。
 > 两片段 core 的 join 本身也会单独做一次 xTB 优化+二面角检查；每层左右各一次。
 > 对称模式的候选片段 job 会按 `n_workers` 用线程池并行（xTB 外部进程可并行），SQLite 写入仍由主线程串行；`assess_intermediates` 仍暂不作用于对称中间态。
+>
+> **xTB GFN-FF**：在 `xtb_filter` 中设 `"gfn": "ff"`，底层命令为
+> `xtb --opt --gfnff`，不是 `--gfn 0`。适合每层过滤但想避开 GFN1/2 的耗时；
+> 仍需安装外部 xTB。统计仍为 `xtb_opt / xtb_rejected / xtb_fail`。
 >
 > **力场过滤 `ff_filter`**：把 `xtb_filter.enabled` 设为 false，启用
 > `"ff_filter": {"enabled": true, "ff": "MMFF", "max_dihedral_deg": 60, "max_iters": 500}`。
