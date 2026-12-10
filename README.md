@@ -454,6 +454,20 @@ uv run python scripts/random_sample_geometries.py \
   --manifest runs/sampled_geometries/manifest.csv
 ```
 
+文件名格式为：
+
+```text
+product_<product_id>_<row_number>.sdf
+```
+
+其中 `row_number` 等价于：
+
+```sql
+ROW_NUMBER() OVER (ORDER BY product_id)
+```
+
+在所有最终产物中的序号；可用 `--numbering sample` 改成本次采样顺序 `1..N`。
+
 支持 `--run-id latest|all|<id>`、`--status pass|warn|reject`、`--formula`、`--min-score`；
 `--format` 可选 `sdf` / `mol` / `xyz`；默认不会覆盖已有文件，使用 `--overwrite` 覆盖。
 

@@ -15,6 +15,9 @@
         --format xyz --out-dir sampled_xyz --manifest sampled_xyz/manifest.csv
 
 只读取 `products` 表，不修改数据库；分子文件保留数据库中已有的 3D 坐标和显式 H。
+文件名默认是 ``product_<product_id>_<row_number>.<fmt>``，其中 row_number 等价于
+``ROW_NUMBER() OVER (ORDER BY product_id)`` 在所有最终产物中的序号；也可以用
+``--numbering sample`` 改为本次采样顺序 1..N。
 """
 
 from __future__ import annotations
@@ -93,6 +96,11 @@ class GeometrySampler:
             rows.append(product)
         return rows
 
+    def row_numbers(self) -> dict[int, int]:
+        """所有最终产物按 product_id 升序的 ROW_NUMBER()（从 1 开始）。"""
+        rows = self._db.list_products(kind="product", limit=None)
+        return {int(product.product_id): rank for rank, product in enumerate(rows, 1)}
+
     def sample(self) -> list[ProductRecord]:
         """随机无放回采样；产物不足时返回全部可用产物。"""
         rows = self.products()
@@ -107,6 +115,7 @@ class GeometrySampler:
         fmt: str = "sdf",
         overwrite: bool = False,
         manifest: str | Path | None = None,
+        numbering: str = "global",
     ) -> list[Path]:
         """导出采样分子的几何文件，返回实际写出的文件路径。"""
         fmt = fmt.lower()
@@ -114,21 +123,27 @@ class GeometrySampler:
             raise ValueError("format 只支持 sdf / mol / xyz")
         out_dir = Path(out_dir).expanduser()
         out_dir.mkdir(parents=True, exist_ok=True)
+        if numbering not in {"global", "sample"}:
+            raise ValueError("numbering 只支持 global / sample")
         rows = self.sample()
+        global_ranks = self.row_numbers() if numbering == "global" else {}
         written: list[Path] = []
         manifest_rows: list[dict[str, str]] = []
-        for product in rows:
+        for sample_index, product in enumerate(rows, 1):
             mol = Chem.MolFromMolBlock(product.molblock, removeHs=False)
             if mol is None:
                 continue
-            path = out_dir / f"product_{product.product_id}.{fmt}"
+            row_number = global_ranks.get(product.product_id, sample_index) if numbering == "global" else sample_index
+            stem = f"product_{product.product_id}_{row_number}"
+            path = out_dir / f"{stem}.{fmt}"
             if path.exists() and not overwrite:
                 raise FileExistsError(f"文件已存在（加 --overwrite 覆盖）: {path}")
             if fmt == "sdf":
                 writer = Chem.SDWriter(str(path))
-                mol.SetProp("_Name", f"product_{product.product_id}")
+                mol.SetProp("_Name", stem)
                 for key, value in (
-                    ("product_id", product.product_id), ("run_id", product.run_id),
+                    ("product_id", product.product_id), ("row_number", row_number),
+                    ("run_id", product.run_id),
                     ("status", product.status), ("formula", product.formula),
                     ("mw", f"{product.mw:.3f}"), ("bond_type", product.bond_type),
                     ("inchi_key", product.inchi_key), ("smiles", product.smiles),
@@ -137,7 +152,7 @@ class GeometrySampler:
                 writer.write(mol)
                 writer.close()
             elif fmt == "mol":
-                mol.SetProp("_Name", f"product_{product.product_id}")
+                mol.SetProp("_Name", stem)
                 path.write_text(Chem.MolToMolBlock(mol), encoding="utf-8")
             else:
                 path.write_text(Chem.MolToXYZBlock(mol), encoding="utf-8")
@@ -145,6 +160,7 @@ class GeometrySampler:
             manifest_rows.append({
                 "file": path.name,
                 "product_id": str(product.product_id),
+                "row_number": str(row_number),
                 "run_id": product.run_id,
                 "status": product.status,
                 "score": f"{product.assessment.scores.get('total', 0):.4f}",
@@ -187,6 +203,10 @@ def main() -> int:
     parser.add_argument("--min-score", type=float, default=None, help="可选最低总分")
     parser.add_argument("--overwrite", action="store_true", help="覆盖已存在的同名文件")
     parser.add_argument("--manifest", default="", help="可选 manifest CSV 路径")
+    parser.add_argument(
+        "--numbering", choices=("global", "sample"), default="global",
+        help="row_number 规则：global=SQL ROW_NUMBER()（默认），sample=本次采样顺序",
+    )
     args = parser.parse_args()
 
     with GeometrySampler(
@@ -204,6 +224,7 @@ def main() -> int:
             fmt=args.format,
             overwrite=args.overwrite,
             manifest=args.manifest or None,
+            numbering=args.numbering,
         )
     print(f"db={args.db}")
     print(f"run_id={sampler.run_id or 'all'}")
