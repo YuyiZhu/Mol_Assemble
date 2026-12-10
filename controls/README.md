@@ -11,6 +11,7 @@
 | `frag_db` | 片段库 DB；不存在自动创建；有 `input_csv` 时使用 |
 | `prod_db` | 组合产物 DB；不存在自动创建 |
 | `clean` | true 时运行前删除 **prod_db**（不删 frag_db；默认 false） |
+| `parallel_runs` | 同时跑几个独立组合 run（默认 1）；每个 run 有独立 run_id，共享 prod_db |
 | `fragments` | 从 frag_db 导入 prod_db 的片段 ID；`"all"` 全部 |
 | `ingest` | 可选：`method`（默认 ff）/`workers`/`smiles_col`/`name_col`/`id_col`/`xtb_bin`/`xtb_gfn`（"ff"=GFN-FF）/`require_xtb` 等 |
 | `auto_core` | 自动对称 core：`types` / `max_per_type` |

@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import csv
 import json
+import time
+import uuid
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -51,6 +54,24 @@ class ControlRunReport:
         for product in self.products:
             counts[product.status] = counts.get(product.status, 0) + 1
         return counts
+
+
+def _run_assembly_job(task: tuple[str, int | None, int | None, AssemblyConfig]) -> dict:
+    """子进程入口：打开同一个 prod_db，运行一个独立组合 run。"""
+    target_db, _core_id, _layers, config = task
+    db = Database(Path(target_db), create=False)
+    try:
+        library = FragmentLibrary(list(db.list_fragments(limit=None)))
+        result = run_assembly(db, library, config)
+        return {
+            "run_id": result.run_id,
+            "ok": bool(result.ok),
+            "error": result.error,
+            "core_id": _core_id,
+            "layers": _layers,
+        }
+    finally:
+        db.close()
 
 
 class ControlFileRunner:
@@ -230,6 +251,7 @@ class ControlFileRunner:
             else:
                 layer_values = [int(raw_layers)]
 
+            jobs: list[tuple[str | None, int | None, AssemblyConfig]] = []
             if auto:
                 types = tuple(auto.get("types", ["single", "double"])) if isinstance(auto, dict) else ("single", "double")
                 raw_limit = auto.get("max_per_type", 1) if isinstance(auto, dict) else 1
@@ -243,19 +265,46 @@ class ControlFileRunner:
                 report.auto_cores = [core.core_id for core in cores]
                 for core in cores:
                     for layer_value in layer_values:
-                        config = self._make_config(core, layers=layer_value)
-                        result = self._run_single(target, library, config)
-                        if not result.ok:
-                            raise ControlFileError(
-                                f"组合失败（{core.core_id}, layers={layer_value}）：{result.error}"
-                            )
-                        report.run_ids.append(result.run_id)
+                        jobs.append((core.core_id, layer_value, self._make_config(core, layers=layer_value)))
             else:
                 for layer_value in layer_values:
-                    config = self._make_config(layers=layer_value)
+                    jobs.append((None, layer_value, self._make_config(layers=layer_value)))
+
+            # 同一个 prod_db 同时跑多个组合 run；SQLite WAL + busy_timeout
+            # 让各子进程短事务串行写入，父进程负责汇总/校验。
+            parallel_runs = int(self.control.get("parallel_runs", 1) or 1)
+            if parallel_runs > 1 and self.control.get("run_id"):
+                raise ControlFileError("parallel_runs > 1 时不能固定顶层 run_id")
+            if parallel_runs > 1 and len(jobs) > 1:
+                # fork 子进程可能在同一秒生成相同的短 run_id；父进程统一分配唯一 ID
+                batch = f"{time.strftime('%Y%m%d-%H%M%S')}-par-{uuid.uuid4().hex[:6]}"
+                for index, (_core_id, _layers, config) in enumerate(jobs):
+                    config.run_id = f"{batch}-{index:02d}"
+
+            if parallel_runs > 1 and len(jobs) > 1:
+                target.close()
+                results = []
+                with ProcessPoolExecutor(max_workers=min(parallel_runs, len(jobs))) as pool:
+                    futures = {
+                        pool.submit(_run_assembly_job, (str(self.target_db_path), core_id, layers, cfg)): (core_id, layers)
+                        for core_id, layers, cfg in jobs
+                    }
+                    for future in as_completed(futures):
+                        results.append(future.result())
+                target = Database(self.target_db_path, create=False)
+                for item in results:
+                    if not item.get("ok"):
+                        raise ControlFileError(
+                            f"组合失败（{item.get('core_id')}, layers={item.get('layers')}）：{item.get('error')}"
+                        )
+                    report.run_ids.append(str(item["run_id"]))
+            else:
+                for core_id, layer_value, config in jobs:
                     result = self._run_single(target, library, config)
                     if not result.ok:
-                        raise ControlFileError(f"组合失败（layers={layer_value}）：{result.error}")
+                        raise ControlFileError(
+                            f"组合失败（{core_id or 'core'}, layers={layer_value}）：{result.error}"
+                        )
                     report.run_ids.append(result.run_id)
 
             run_ids = set(report.run_ids)

@@ -388,6 +388,11 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 自动 core 会从 `prod_db` 片段库中选对称位点；每种 core 单独跑一次 run，结果都写入 `prod_db`。
 如果不用自动 core，可在 `assembly.core` 中写 `units/joins/join_bond_type/open_sites`。
 
+顶层 `parallel_runs` 可让多个独立 run 同时执行。例如 `layers:[1,2]` + `auto_core` 产生
+多个 `(core, layers)` job 时，会由 `ProcessPoolExecutor(parallel_runs)` 并行跑；每个
+子进程使用唯一 run_id，共享同一个 `prod_db`，由 SQLite WAL/busy_timeout 串行化短写事务。
+注意总并发约为 `parallel_runs × assembly.n_workers`，不要超过 CPU/内存承受范围。
+
 ### `assembly`：组合参数
 
 | 参数 | 默认 | 说明 |
