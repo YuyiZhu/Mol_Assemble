@@ -392,11 +392,11 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `layers` | `2` | 每个臂延伸层数 |
+| `layers` | `2` | 每个臂延伸层数；控制文件可写 `[1, 2]`，表示分别跑 1 层和 2 层（每项单独 run） |
 | `symmetric` | `false` | 开启 C2 对称组合 |
 | `fragment_ids` | `null` | 参与组合的片段；null=全部 |
 | `core` | — | 显式 core（`units`/`joins`/`join_bond_type`/`open_sites`） |
-| `n_workers` | `0` | 组合并行进程数；0=自动 |
+| `n_workers` | `0` | 普通模式进程池大小；对称模式用它并行候选 job（线程池 + xTB 子进程）；0=自动 |
 | `chunk_size` | `64` | 每批任务大小 |
 | `max_states_per_layer` | `null` | 每层中间态上限（防组合爆炸） |
 | `max_products` | `null` | 最终产物上限 |
@@ -408,14 +408,21 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 | `growth_site_strategy` | `farthest` | `farthest` / `first` / `all` |
 | `assess` | 默认阈值 | 结构评估/评分参数 |
 | `splice` | 默认 | 拼接几何参数 |
-| `xtb_filter` | 关闭 | 每步 xTB 优化 + 二面角过滤 |
+| `xtb_filter` | 关闭 | 每步 xTB 优化 + 二面角过滤（与 `ff_filter` 互斥） |
+| `ff_filter` | 关闭 | 每步 MMFF/UFF 优化 + 二面角过滤，`{"enabled":true,"ff":"MMFF","max_dihedral_deg":60,"max_iters":500}`；快于 xTB |
 
 > **对称模式的 xTB 过滤**：按候选片段 job 递归搜索；每层先左 splice → xTB →
 > 左侧二面角检查，再右 splice → xTB → 右侧二面角检查。任一侧超
 > `max_dihedral_deg` 或 xTB 失败时，只淘汰当前候选片段 job，保留父状态并继续
 > 尝试其他片段；统计写入 `stats.xtb_opt / xtb_rejected / xtb_fail`。
 > 两片段 core 的 join 本身也会单独做一次 xTB 优化+二面角检查；每层左右各一次。
-> 对称模式的候选片段 job 会按 `n_workers` 用线程池并行（xTB 外部进程可并行），SQLite 写入仍由主线程串行；`assess_intermediates` 仍暂不作用于对称中间态。大库两层仍建议限制
+> 对称模式的候选片段 job 会按 `n_workers` 用线程池并行（xTB 外部进程可并行），SQLite 写入仍由主线程串行；`assess_intermediates` 仍暂不作用于对称中间态。
+>
+> **力场过滤 `ff_filter`**：把 `xtb_filter.enabled` 设为 false，启用
+> `"ff_filter": {"enabled": true, "ff": "MMFF", "max_dihedral_deg": 60, "max_iters": 500}`。
+> 每层左右 splice 后各做一次力场最小化和二面角检查，超阈值只淘汰当前候选片段 job；
+> 统计写入 `ff_opt / ff_rejected / ff_fail`。两片段 core join 同样检查。xTB 与 FF 不能同时启用。
+> 大库两层仍建议限制
 > `auto_core.max_per_type`、`max_states_per_layer`、`max_products` 或片段子集。
 >
 > 全片段两层组合增长极快，务必设置 caps 或只选片段子集。

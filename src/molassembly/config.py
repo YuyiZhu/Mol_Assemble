@@ -142,6 +142,20 @@ class XtbFilterConfig:
 
 
 @dataclass
+class FfFilterConfig:
+    """每步拼接后的力场优化 + 连接位点二面角过滤（可选，xTB 的快速替代）。
+
+    对每次 splice 后的分子运行 MMFF94/UFF 最小化，读取优化后几何计算新键
+    二面角；超过阈值则丢弃当前候选片段 job。默认关闭。与 xtb_filter 互斥。
+    """
+
+    enabled: bool = False
+    ff: str = "MMFF"                 # MMFF | UFF
+    max_dihedral_deg: float = 60.0   # 连接位点二面角阈值（度）
+    max_iters: int = 500             # 力场最小化迭代上限
+
+
+@dataclass
 class AssemblyConfig:
     """逐层组合配置。"""
 
@@ -164,6 +178,7 @@ class AssemblyConfig:
     assess: AssessConfig = field(default_factory=AssessConfig)
     splice: SpliceConfig = field(default_factory=SpliceConfig)
     xtb_filter: XtbFilterConfig = field(default_factory=XtbFilterConfig)
+    ff_filter: FfFilterConfig = field(default_factory=FfFilterConfig)
 
 
 # --------------------------------------------------------------------------- #
@@ -272,6 +287,13 @@ def xtb_filter_config_from_dict(data: dict[str, Any] | None) -> XtbFilterConfig:
     return cfg
 
 
+def ff_filter_config_from_dict(data: dict[str, Any] | None) -> FfFilterConfig:
+    cfg = FfFilterConfig()
+    for k, v in _filter_fields(FfFilterConfig, data or {}).items():
+        setattr(cfg, k, v)
+    return cfg
+
+
 def assembly_config_from_dict(data: dict[str, Any]) -> AssemblyConfig:
     cfg = AssemblyConfig()
     for k in ("layers", "min_inner_sites", "allow_terminal_monotopic",
@@ -285,6 +307,7 @@ def assembly_config_from_dict(data: dict[str, Any]) -> AssemblyConfig:
     cfg.assess = assess_config_from_dict(data.get("assess"))
     cfg.splice = splice_config_from_dict(data.get("splice"))
     cfg.xtb_filter = xtb_filter_config_from_dict(data.get("xtb_filter"))
+    cfg.ff_filter = ff_filter_config_from_dict(data.get("ff_filter"))
     if cfg.fragment_ids is not None:
         cfg.fragment_ids = [str(x) for x in cfg.fragment_ids]
     return cfg

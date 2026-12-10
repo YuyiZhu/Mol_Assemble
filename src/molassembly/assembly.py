@@ -139,6 +139,17 @@ def _worker_init(library_payload: dict[str, dict], worker_config: dict) -> None:
         if xtb_cfg.get("enabled")
         else None
     )
+    ff_cfg = dict(worker_config.get("ff_filter") or {})
+    _WORKER["ff_filter"] = ff_cfg
+    _WORKER["ff_prep_config"] = (
+        PrepConfig(
+            method="ff",
+            ff=str(ff_cfg.get("ff", "MMFF")),
+            ff_max_iters=int(ff_cfg.get("max_iters", 500)),
+        )
+        if ff_cfg.get("enabled")
+        else None
+    )
 
 
 def _get_parent_mol(parent_key: int, molblock: str) -> Chem.Mol:
@@ -289,6 +300,74 @@ def _worker_splice_chunk(task: dict) -> list[dict]:
                 out.append(base)
                 continue
 
+        ff_meta: dict[str, Any] = {}
+        ff_cfg = _WORKER.get("ff_filter") or {}
+        if not xtb_cfg.get("enabled") and ff_cfg.get("enabled"):
+            from . import prep as prep_mod
+
+            opt_cfg = _WORKER.get("ff_prep_config")
+            ff_ok, ff_name, ff_energy, ff_error = prep_mod.optimize_with_ff(splice.mol, opt_cfg)
+            if not ff_ok:
+                base.update({
+                    "ok": False,
+                    "error": f"FF_OPT_FAILED: {ff_error}",
+                    "ff_check": "error",
+                    "ff_name": ff_name,
+                })
+                out.append(base)
+                continue
+            junction = splice.junction
+            opt_mol = splice.mol
+            angle: float | None = None
+            definition = "unavailable"
+            if junction is not None:
+                angle, definition = chem.junction_dihedral(
+                    opt_mol, int(junction.parent_atom), int(junction.fragment_atom)
+                )
+            max_deg = float(ff_cfg.get("max_dihedral_deg", 60.0))
+            ff_meta = {
+                "ff_check": "accepted",
+                "ff_dihedral_deg": None if angle is None else float(angle),
+                "ff_dihedral_def": definition,
+                "ff_name": ff_name,
+                "ff_energy_kcal": ff_energy,
+            }
+            if angle is not None and angle > max_deg:
+                base.update({
+                    "ok": False,
+                    "error": (
+                        f"FF_JUNCTION_DIHEDRAL_EXCEEDED: {angle:.2f} > {max_deg:g} "
+                        f"({definition})"
+                    ),
+                    "ff_check": "rejected",
+                    "ff_dihedral_deg": float(angle),
+                    "ff_dihedral_def": definition,
+                    "ff_name": ff_name,
+                    "ff_energy_kcal": ff_energy,
+                })
+                out.append(base)
+                continue
+            try:
+                props = chem.mol_properties(opt_mol)
+                splice.mol = opt_mol
+                splice.molblock = chem.mol_to_molblock(opt_mol)
+                splice.smiles = str(props["smiles"])
+                splice.inchi_key = str(props["inchi_key"])
+                splice.formula = str(props["formula"])
+                splice.mw = float(props["mw"])
+                splice.exact_mass = float(props["exact_mass"])
+                splice.n_atoms = int(props["n_atoms"])
+                splice.n_heavy_atoms = int(props["n_heavy_atoms"])
+            except Exception as exc:  # noqa: BLE001
+                base.update({
+                    "ok": False,
+                    "error": f"FF_GEOMETRY_UPDATE_FAILED: {exc}",
+                    "ff_check": "error",
+                    "ff_name": ff_name,
+                })
+                out.append(base)
+                continue
+
         try:
             sources = provenance.merge_atom_sources(parent_sources, fragment_id, splice)
             others: list[list] = []
@@ -331,6 +410,8 @@ def _worker_splice_chunk(task: dict) -> list[dict]:
             )
             if xtb_meta:
                 base.update(xtb_meta)
+            if ff_meta:
+                base.update(ff_meta)
         except Exception as exc:  # noqa: BLE001
             base["ok"] = False
             base["error"] = f"{type(exc).__name__}: {exc}"
@@ -394,6 +475,12 @@ class _Runner:
                 "max_dihedral_deg": float(config.xtb_filter.max_dihedral_deg),
                 "timeout_sec": float(config.xtb_filter.timeout_sec),
                 "require_xtb": bool(config.xtb_filter.require_xtb),
+            },
+            "ff_filter": {
+                "enabled": bool(config.ff_filter.enabled),
+                "ff": str(config.ff_filter.ff),
+                "max_dihedral_deg": float(config.ff_filter.max_dihedral_deg),
+                "max_iters": int(config.ff_filter.max_iters),
             },
         }
         self._pool: ProcessPoolExecutor | None = None
@@ -531,6 +618,13 @@ def _dedupe_results(results: Iterable[dict], *, seen: set[Any], stats: dict) -> 
             stats["xtb_rejected"] = stats.get("xtb_rejected", 0) + 1
         elif xtb_check == "error":
             stats["xtb_fail"] = stats.get("xtb_fail", 0) + 1
+        ff_check = str(res.get("ff_check") or "")
+        if ff_check == "accepted":
+            stats["ff_opt"] = stats.get("ff_opt", 0) + 1
+        elif ff_check == "rejected":
+            stats["ff_rejected"] = stats.get("ff_rejected", 0) + 1
+        elif ff_check == "error":
+            stats["ff_fail"] = stats.get("ff_fail", 0) + 1
         if not res.get("ok"):
             stats["splice_fail"] += 1
             if stats.get("splice_fail", 0) <= 3:
@@ -754,6 +848,9 @@ def run_assembly(
         "xtb_opt": 0,
         "xtb_rejected": 0,
         "xtb_fail": 0,
+        "ff_opt": 0,
+        "ff_rejected": 0,
+        "ff_fail": 0,
         "inserted": {"core": 0, "arm": 0, "product": 0},
         "duplicates": {"core": 0, "arm": 0, "product": 0},
         "truncated": False,
@@ -780,6 +877,8 @@ def run_assembly(
                 "store_intermediates=False 会破坏装配树与回放：线性链组合要求中间态入库"
                 "（child.parent_id 需要指向真实节点）"
             )
+        if config.xtb_filter.enabled and config.ff_filter.enabled:
+            raise ValueError("xtb_filter 与 ff_filter 不能同时启用，请只选择一种每层过滤方式")
         if config.xtb_filter.enabled:
             from . import prep as prep_mod
 
@@ -830,6 +929,37 @@ def run_assembly(
             props = chem.mol_properties(opt_mol)
             seed.mol = opt_mol
             seed.molblock = chem.mol_to_molblock(opt_mol)
+            seed.smiles = str(props["smiles"])
+            seed.inchi_key = str(props["inchi_key"])
+            seed.formula = str(props["formula"])
+            seed.mw = float(props["mw"])
+            seed.exact_mass = float(props["exact_mass"])
+            seed.n_atoms = int(props["n_atoms"])
+            seed.n_heavy_atoms = int(props["n_heavy_atoms"])
+
+        elif config.ff_filter.enabled and seed.join_junction is not None:
+            from . import prep as prep_mod
+
+            core_ff_cfg = PrepConfig(
+                method="ff",
+                ff=str(config.ff_filter.ff),
+                ff_max_iters=int(config.ff_filter.max_iters),
+            )
+            ff_ok, ff_name, ff_energy, core_ff_error = prep_mod.optimize_with_ff(seed.mol, core_ff_cfg)
+            if not ff_ok:
+                raise ValueError(f"两片段核心力场优化失败：{core_ff_error}")
+            core_angle, core_def = chem.junction_dihedral(
+                seed.mol,
+                int(seed.join_junction.parent_atom),
+                int(seed.join_junction.fragment_atom),
+            )
+            if core_angle is not None and core_angle > float(config.ff_filter.max_dihedral_deg):
+                raise ValueError(
+                    "两片段核心力场二面角超阈值："
+                    f"{core_angle:.2f} > {config.ff_filter.max_dihedral_deg:g} ({core_def})"
+                )
+            props = chem.mol_properties(seed.mol)
+            seed.molblock = chem.mol_to_molblock(seed.mol)
             seed.smiles = str(props["smiles"])
             seed.inchi_key = str(props["inchi_key"])
             seed.formula = str(props["formula"])

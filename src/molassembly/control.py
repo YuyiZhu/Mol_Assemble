@@ -182,8 +182,10 @@ class ControlFileRunner:
             imported.append(fragment_id)
         return imported
 
-    def _make_config(self, core=None) -> AssemblyConfig:
+    def _make_config(self, core=None, layers: int | None = None) -> AssemblyConfig:
         assembly = dict(self.control.get("assembly") or {})
+        if layers is not None:
+            assembly["layers"] = int(layers)
         # auto_core 模式不需要显式 core
         if core is not None:
             assembly["core"] = {
@@ -215,6 +217,19 @@ class ControlFileRunner:
             report.imported_fragments = self._import_fragments(source, target)
             library = FragmentLibrary(list(target.list_fragments(limit=None)))
             auto = self.control.get("auto_core")
+            assembly = dict(self.control.get("assembly") or {})
+            raw_layers = assembly.get("layers", 2)
+            if isinstance(raw_layers, (list, tuple)):
+                layer_values = []
+                for value in raw_layers:
+                    level = int(value)
+                    if level not in layer_values:
+                        layer_values.append(level)
+                if not layer_values:
+                    raise ControlFileError("assembly.layers 列表不能为空")
+            else:
+                layer_values = [int(raw_layers)]
+
             if auto:
                 types = tuple(auto.get("types", ["single", "double"])) if isinstance(auto, dict) else ("single", "double")
                 raw_limit = auto.get("max_per_type", 1) if isinstance(auto, dict) else 1
@@ -227,17 +242,21 @@ class ControlFileRunner:
                     raise ControlFileError("auto_core 未从片段库找到对称 core")
                 report.auto_cores = [core.core_id for core in cores]
                 for core in cores:
-                    config = self._make_config(core)
+                    for layer_value in layer_values:
+                        config = self._make_config(core, layers=layer_value)
+                        result = self._run_single(target, library, config)
+                        if not result.ok:
+                            raise ControlFileError(
+                                f"组合失败（{core.core_id}, layers={layer_value}）：{result.error}"
+                            )
+                        report.run_ids.append(result.run_id)
+            else:
+                for layer_value in layer_values:
+                    config = self._make_config(layers=layer_value)
                     result = self._run_single(target, library, config)
                     if not result.ok:
-                        raise ControlFileError(f"组合失败（{core.core_id}）：{result.error}")
+                        raise ControlFileError(f"组合失败（layers={layer_value}）：{result.error}")
                     report.run_ids.append(result.run_id)
-            else:
-                config = self._make_config()
-                result = self._run_single(target, library, config)
-                if not result.ok:
-                    raise ControlFileError(f"组合失败：{result.error}")
-                report.run_ids.append(result.run_id)
 
             run_ids = set(report.run_ids)
             report.products = [

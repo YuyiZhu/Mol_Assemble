@@ -286,6 +286,39 @@ def _record_arm(
 
 
 
+def _filter_one_side_ff(
+    mol: Chem.Mol,
+    junction: object,
+    config: AssemblyConfig,
+    counters: dict,
+) -> Chem.Mol | None:
+    """对一次 splice 后的分子做力场优化，并检查该侧新键二面角。"""
+    from . import prep as prep_mod
+
+    ff_cfg = config.ff_filter
+    prep_cfg = PrepConfig(method="ff", ff=str(ff_cfg.ff), ff_max_iters=int(ff_cfg.max_iters))
+    ok, ff_name, energy, error = prep_mod.optimize_with_ff(mol, prep_cfg)
+    if not ok:
+        counters["ff_fail"] += 1
+        logger.warning("symmetric 力场优化失败，丢弃当前片段 job：%s", error)
+        return None
+    angle = None
+    definition = "unavailable"
+    if junction is not None:
+        angle, definition = chem.junction_dihedral(
+            mol, int(junction.parent_atom), int(junction.fragment_atom)
+        )
+    if angle is not None and angle > float(ff_cfg.max_dihedral_deg):
+        counters["ff_rejected"] += 1
+        logger.debug(
+            "symmetric 力场二面角超阈值：%.2f > %.2f (%s)",
+            angle, float(ff_cfg.max_dihedral_deg), definition,
+        )
+        return None
+    counters["ff_opt"] += 1
+    return mol
+
+
 @dataclass
 class _SymState:
     """对称递归搜索中的一个父状态。"""
@@ -360,7 +393,8 @@ class SymmetricJobSearch:
         该方法在 worker 线程中执行，不访问 Database；统计用局部 dict，回到主线程再汇总。
         """
         local = {"splice_jobs": 0, "splice_ok": 0, "splice_fail": 0,
-                 "xtb_opt": 0, "xtb_rejected": 0, "xtb_fail": 0}
+                 "xtb_opt": 0, "xtb_rejected": 0, "xtb_fail": 0,
+                 "ff_opt": 0, "ff_rejected": 0, "ff_fail": 0}
         # 复制父分子，避免多个线程共享 RDKit 可变对象
         mol = Chem.Mol(state.mol)
         fragment = self.library.get(fragment_id)
@@ -381,6 +415,11 @@ class SymmetricJobSearch:
         mol_left = splice_left.mol
         if self.config.xtb_filter.enabled:
             optimized = _filter_one_side_xtb(mol_left, splice_left.junction, self.config, local)
+            if optimized is None:
+                return None, local
+            mol_left = optimized
+        elif self.config.ff_filter.enabled:
+            optimized = _filter_one_side_ff(mol_left, splice_left.junction, self.config, local)
             if optimized is None:
                 return None, local
             mol_left = optimized
@@ -406,6 +445,11 @@ class SymmetricJobSearch:
             if optimized is None:
                 return None, local
             mol_right = optimized
+        elif self.config.ff_filter.enabled:
+            optimized = _filter_one_side_ff(mol_right, splice_right.junction, self.config, local)
+            if optimized is None:
+                return None, local
+            mol_right = optimized
 
         sources_left = provenance.merge_atom_sources(state.sources, fragment_id, splice_left)
         sources_right = provenance.merge_atom_sources(sources_left, fragment_id, splice_right)
@@ -420,7 +464,9 @@ class SymmetricJobSearch:
         }, local
 
     def _merge_counts(self, local: dict) -> None:
-        for key in ("splice_jobs", "splice_ok", "splice_fail", "xtb_opt", "xtb_rejected", "xtb_fail"):
+        for key in ("splice_jobs", "splice_ok", "splice_fail",
+                    "xtb_opt", "xtb_rejected", "xtb_fail",
+                    "ff_opt", "ff_rejected", "ff_fail"):
             self.counters[key] = self.counters.get(key, 0) + int(local.get(key, 0))
 
     def _next_parents(
@@ -656,6 +702,9 @@ def run_symmetric_assembly(
         "xtb_opt": 0,
         "xtb_rejected": 0,
         "xtb_fail": 0,
+        "ff_opt": 0,
+        "ff_rejected": 0,
+        "ff_fail": 0,
         "inserted": {"core": 0, "arm": 0, "product": 0},
         "duplicates": {"core": 0, "arm": 0, "product": 0},
         "truncated": False,
@@ -674,6 +723,9 @@ def run_symmetric_assembly(
         "xtb_opt": 0,
         "xtb_rejected": 0,
         "xtb_fail": 0,
+        "ff_opt": 0,
+        "ff_rejected": 0,
+        "ff_fail": 0,
         "inserted": {"core": 0, "arm": 0, "product": 0},
         "duplicates": {"core": 0, "arm": 0, "product": 0},
         "final_ids": [],
@@ -681,6 +733,8 @@ def run_symmetric_assembly(
     run_id = config.run_id or f"{time.strftime('%Y%m%d-%H%M%S')}-sym-{int(time.time()*1000)%100000:05d}"
     result.run_id = run_id
     try:
+        if config.xtb_filter.enabled and config.ff_filter.enabled:
+            raise ValueError("xtb_filter 与 ff_filter 不能同时启用，请只选择一种每层过滤方式")
         if config.xtb_filter.enabled:
             from . import prep as prep_mod
 
@@ -722,6 +776,36 @@ def run_symmetric_assembly(
             props = chem.mol_properties(opt_mol)
             seed.mol = opt_mol
             seed.molblock = chem.mol_to_molblock(opt_mol)
+            seed.smiles = str(props["smiles"])
+            seed.inchi_key = str(props["inchi_key"])
+            seed.formula = str(props["formula"])
+            seed.mw = float(props["mw"])
+            seed.exact_mass = float(props["exact_mass"])
+            seed.n_atoms = int(props["n_atoms"])
+            seed.n_heavy_atoms = int(props["n_heavy_atoms"])
+        elif config.ff_filter.enabled and seed.join_junction is not None:
+            from . import prep as prep_mod
+
+            core_ff = PrepConfig(
+                method="ff",
+                ff=str(config.ff_filter.ff),
+                ff_max_iters=int(config.ff_filter.max_iters),
+            )
+            ff_ok, ff_name, ff_energy, ff_error = prep_mod.optimize_with_ff(seed.mol, core_ff)
+            if not ff_ok:
+                raise ValueError(f"两片段 core 力场优化失败：{ff_error}")
+            angle, definition = chem.junction_dihedral(
+                seed.mol, int(seed.join_junction.parent_atom), int(seed.join_junction.fragment_atom)
+            )
+            if angle is not None and angle > float(config.ff_filter.max_dihedral_deg):
+                counters["ff_rejected"] += 1
+                raise ValueError(
+                    "两片段 core 力场二面角超阈值："
+                    f"{angle:.2f} > {config.ff_filter.max_dihedral_deg:g} ({definition})"
+                )
+            counters["ff_opt"] += 1
+            props = chem.mol_properties(seed.mol)
+            seed.molblock = chem.mol_to_molblock(seed.mol)
             seed.smiles = str(props["smiles"])
             seed.inchi_key = str(props["inchi_key"])
             seed.formula = str(props["formula"])
