@@ -384,6 +384,7 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 |---|---|---|
 | `types` | `["single","double"]` | 搜索单片段 core / 双片段 core |
 | `max_per_type` | `1` | 每种类型最多保留几个候选 core；`"all"` / `null` 表示不限制 |
+| `all_sites` | `false` | 为每个片段枚举**所有**对称 core 位点组合（单/双片段），不只是一对最佳位点；候选数会显著增加 |
 
 自动 core 会从 `prod_db` 片段库中选对称位点；每种 core 单独跑一次 run，结果都写入 `prod_db`。
 如果不用自动 core，可在 `assembly.core` 中写 `units/joins/join_bond_type/open_sites`。

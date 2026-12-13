@@ -259,7 +259,10 @@ class ControlFileRunner:
                     max_per_type = None
                 else:
                     max_per_type = int(raw_limit)
-                cores = AutoCoreSelector(library, types=types, max_per_type=max_per_type).select()
+                all_sites = bool(auto.get("all_sites", False)) if isinstance(auto, dict) else False
+                cores = AutoCoreSelector(
+                    library, types=types, max_per_type=max_per_type, all_sites=all_sites
+                ).select()
                 if not cores:
                     raise ControlFileError("auto_core 未从片段库找到对称 core")
                 report.auto_cores = [core.core_id for core in cores]

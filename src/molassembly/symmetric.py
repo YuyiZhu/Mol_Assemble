@@ -884,12 +884,15 @@ def find_auto_symmetric_cores(
     *,
     types: tuple[str, ...] = ("single", "double"),
     max_per_type: int | None = 1,
+    all_sites: bool = False,
 ) -> list[CoreSpec]:
     """从片段库自动挑选对称 core（单片段 / 双片段）。
 
     - single: 片段内有两个 symmetry_rank 相同的位点；
     - double: 两个相同 fragment 通过位点 join，且 build_core 的两个开放位点对称。
     `types` 可只含 "single" 或 "double"。
+    ``all_sites=True`` 时枚举每个片段的**所有**对称位点组合（含双片段 core 的
+    所有 join/open-site 组合），而不是每个 fragment 只取一个最佳 core。
     """
     cores: list[CoreSpec] = []
     frags = list(library)
@@ -908,9 +911,28 @@ def find_auto_symmetric_cores(
                         if items[i][1].atom_idx == items[j][1].atom_idx:
                             continue
                         d = _distance(frag_mol, items[i][1].atom_idx, items[j][1].atom_idx)
-                        cand = (d, [items[i][0], items[j][0]])
-                        if best is None or cand[0] > best[0]:
-                            best = cand
+                        pair = [items[i][0], items[j][0]]
+                        if all_sites:
+                            core = CoreSpec(
+                                core_id=(
+                                    f"auto-single-{frag.fragment_id}-"
+                                    f"{pair[0]}-{pair[1]}"
+                                ),
+                                units=[frag.fragment_id],
+                                open_sites=pair,
+                            )
+                            try:
+                                seed = provenance.build_core(core, library, SpliceConfig())
+                            except Exception:
+                                continue
+                            if seed.ok and seed.mol is not None and _symmetric_open_pair(seed.mol, seed.open_sites):
+                                singles.append((d, core))
+                        else:
+                            cand = (d, pair)
+                            if best is None or cand[0] > best[0]:
+                                best = cand
+            if all_sites:
+                continue
             if best is None:
                 continue
             core = CoreSpec(
@@ -929,6 +951,54 @@ def find_auto_symmetric_cores(
 
     if "double" in types:
         doubles: list[tuple[float, CoreSpec]] = []
+        if all_sites:
+            # 枚举每个 fragment 的所有 join 位点对 × 所有对称开放位点对。
+            for frag in frags:
+                if len(frag.sites) < 2:
+                    continue
+                n = len(frag.sites)
+                for i in range(n):
+                    for j in range(i, n):
+                        probe_core = CoreSpec(
+                            core_id=f"auto-double-{frag.fragment_id}-{i}-{j}",
+                            units=[frag.fragment_id, frag.fragment_id],
+                            joins=[(i, j)],
+                        )
+                        try:
+                            probe = provenance.build_core(probe_core, library, SpliceConfig())
+                        except Exception:
+                            continue
+                        if not probe.ok or probe.mol is None:
+                            continue
+                        groups2: dict[tuple[int, int], list[tuple[int, SiteSpec]]] = defaultdict(list)
+                        for idx, site in enumerate(probe.available_sites):
+                            groups2[(site.symmetry_rank, site.h_count)].append((idx, site))
+                        for key in sorted(groups2):
+                            items = sorted(groups2[key], key=lambda item: item[0])
+                            for a in range(len(items)):
+                                for b in range(a + 1, len(items)):
+                                    if items[a][1].atom_idx == items[b][1].atom_idx:
+                                        continue
+                                    open_pair = [items[a][0], items[b][0]]
+                                    trial = replace(
+                                        probe_core,
+                                        core_id=(
+                                            f"auto-double-{frag.fragment_id}-{i}-{j}-"
+                                            f"{open_pair[0]}-{open_pair[1]}"
+                                        ),
+                                        open_sites=open_pair,
+                                    )
+                                    try:
+                                        seed = provenance.build_core(trial, library, SpliceConfig())
+                                    except Exception:
+                                        continue
+                                    if seed.ok and seed.mol is not None and _symmetric_open_pair(seed.mol, seed.open_sites):
+                                        dist = _distance(probe.mol, items[a][1].atom_idx, items[b][1].atom_idx)
+                                        doubles.append((dist, trial))
+            doubles.sort(key=lambda item: -item[0])
+            cores.extend(core for _, core in (doubles if max_per_type is None else doubles[:max_per_type]))
+            return cores
+
         for frag in frags:
             if len(frag.sites) < 2:
                 continue
@@ -995,13 +1065,18 @@ class AutoCoreSelector:
         *,
         types: tuple[str, ...] = ("single", "double"),
         max_per_type: int | None = 1,
+        all_sites: bool = False,
     ) -> None:
         self.library = library
         self.types = types
         self.max_per_type = max_per_type
+        self.all_sites = bool(all_sites)
 
     def select(self) -> list[CoreSpec]:
         """返回按对称性/位点距离挑选出的 core 列表。"""
         return find_auto_symmetric_cores(
-            self.library, types=self.types, max_per_type=self.max_per_type
+            self.library,
+            types=self.types,
+            max_per_type=self.max_per_type,
+            all_sites=self.all_sites,
         )
