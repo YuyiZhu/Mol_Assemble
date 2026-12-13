@@ -26,7 +26,7 @@ class SiteConfig:
     min_heavy_degree: int = 1
     include_aromatic: bool = True
     include_methyl: bool = True          # 端基 CH3 是否算位点
-    allow_unsaturated_2h_as_1h: bool = False  # =CH2 作为 1H 单键位点（默认关闭）
+    allow_unsaturated_2h_as_1h: bool = True   # =CH2 作为 1H 单键位点（默认开启）
     max_sites_per_fragment: int = 64     # 安全阀，防止链状分子位点爆炸
     bond_order_for_site: int = 1         # 成新键的键级（用于价态可行性判断）
 
@@ -40,7 +40,7 @@ class SpliceConfig:
 
     target_bond_length: float = 1.54     # 单键目标键长（Å）；双键默认自动 1.34
     bond_type: int = 0                   # 0=按位点 H 数自动（1H+1H 单键/2H+2H 双键）；非 0 仅兼容校验
-    allow_unsaturated_2h_as_1h: bool = False  # 允许 =CH2 按 1H 位点形成单键
+    allow_unsaturated_2h_as_1h: bool = True   # 允许 =CH2 按 1H 位点形成单键（默认开启）
     sanitize: bool = True
     # 新键轴二面角采样数（0/1 = 不优化）；采样择优可显著降低拼接初始位阻
     torsion_samples: int = 24
@@ -215,7 +215,7 @@ class IngestConfig:
     id_col: str = ""                # 可选：自定义 fragment_id 列
     site_elements: tuple[str, ...] = ("C",)   # 结合位点元素（默认仅碳）
     include_methyl: bool = False    # 甲基(CH3)是否作为结合位点（默认否）
-    allow_unsaturated_2h_as_1h: bool = False  # =CH2 是否作为 1H 单键位点
+    allow_unsaturated_2h_as_1h: bool = True   # =CH2 是否作为 1H 单键位点（默认开启）
     limit: int | None = None        # 只处理前 N 行（调试）
     dry_run: bool = False           # 只跑流水线、不写 fragments 表
     overwrite: bool = False         # 重复片段是否用本次 3D 覆盖已有记录

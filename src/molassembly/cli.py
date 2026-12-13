@@ -1142,8 +1142,11 @@ def build_parser() -> argparse.ArgumentParser:
                          help="允许作为结合位点的元素，逗号分隔（默认仅 C）")
     p_build.add_argument("--include-methyl-sites", action="store_true",
                          help="把甲基 CH3 也作为结合位点（默认排除）")
-    p_build.add_argument("--allow-unsaturated-2h-as-1h", action="store_true",
-                         help="把 =CH2 当作 1H 单键位点（默认排除）")
+    p_build.add_argument("--allow-unsaturated-2h-as-1h", dest="allow_unsaturated_2h_as_1h",
+                         action="store_true", default=True,
+                         help="把 =CH2 当作 1H 单键位点（默认开启）")
+    p_build.add_argument("--no-allow-unsaturated-2h-as-1h", dest="allow_unsaturated_2h_as_1h",
+                         action="store_false", help="恢复旧规则：排除 =CH2 位点")
     p_build.set_defaults(func=cmd_fragments_build)
     p_list = fsub.add_parser("list", help="列出片段")
     add_db(p_list)
@@ -1180,8 +1183,11 @@ def build_parser() -> argparse.ArgumentParser:
                           help="允许作为结合位点的元素，逗号分隔（默认仅 C）")
     p_ingest.add_argument("--include-methyl-sites", action="store_true",
                           help="把甲基 CH3 也作为结合位点（默认排除；用户规则：甲基不成键）")
-    p_ingest.add_argument("--allow-unsaturated-2h-as-1h", action="store_true",
-                          help="把 =CH2 当作 1H 单键位点（默认排除）")
+    p_ingest.add_argument("--allow-unsaturated-2h-as-1h", dest="allow_unsaturated_2h_as_1h",
+                          action="store_true", default=True,
+                          help="把 =CH2 当作 1H 单键位点（默认开启）")
+    p_ingest.add_argument("--no-allow-unsaturated-2h-as-1h", dest="allow_unsaturated_2h_as_1h",
+                          action="store_false", help="恢复旧规则：排除 =CH2 位点")
     p_ingest.add_argument("--method", choices=["auto", "ff", "xtb", "none"], default="auto",
                           help="3D 优化方法：auto(xTB可用则用)/ff/xtb/none")
     p_ingest.add_argument("--ff", choices=["MMFF", "UFF"], default="MMFF", help="力场（默认 MMFF94）")

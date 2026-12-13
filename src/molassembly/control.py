@@ -161,7 +161,7 @@ class ControlFileRunner:
             id_col=str(id_col),
             site_elements=site_elements,
             include_methyl=bool(ingest_data.get("include_methyl", False)),
-            allow_unsaturated_2h_as_1h=bool(ingest_data.get("allow_unsaturated_2h_as_1h", False)),
+            allow_unsaturated_2h_as_1h=bool(ingest_data.get("allow_unsaturated_2h_as_1h", True)),
             limit=(int(ingest_data["limit"]) if ingest_data.get("limit") is not None else None),
             overwrite=bool(ingest_data.get("overwrite", False)),
             prep=PrepConfig(

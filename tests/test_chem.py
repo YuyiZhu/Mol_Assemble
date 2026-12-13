@@ -337,20 +337,38 @@ def test_splice_bond_order_follows_site_h_count(mol_from_smiles):
     assert "碳原子" in non_carbon.error
 
 
-def test_unsaturated_2h_carbon_is_not_a_site_and_cannot_form_double_bond(mol_from_smiles):
-    """2H 位点必须是饱和 C；=CH2 等不饱和 2H 碳不能作为位点/双键位点。"""
+def test_unsaturated_2h_as_1h_is_default_and_legacy_rule_can_be_disabled(mol_from_smiles):
+    """默认把 =CH2 当作 1H 单键位点；可用 allow_unsaturated_2h_as_1h=False 恢复旧规则。"""
     carbon_no_methyl = SiteConfig(elements=("C",), include_methyl=False)
     ethylene = mol_from_smiles("C=C")
-    assert chem.find_coupling_sites(ethylene, carbon_no_methyl) == []
-    # 即使手工给出两个 2H 不饱和位点，splice 也必须拒绝双键
+    sites = chem.find_coupling_sites(ethylene, carbon_no_methyl)
+    assert len(sites) == 2
+    assert all(site.h_count == 1 for site in sites)
+
+    strict = SiteConfig(
+        elements=("C",), include_methyl=False, allow_unsaturated_2h_as_1h=False
+    )
+    assert chem.find_coupling_sites(ethylene, strict) == []
+
     def first_h(atom_idx: int) -> int:
         return next(nb.GetIdx() for nb in ethylene.GetAtomWithIdx(atom_idx).GetNeighbors() if nb.GetAtomicNum() == 1)
+
+    # 默认规则：=CH2 按 1H 形成单键
     res = chem.splice_molecules(
         ethylene, SiteRef(0, first_h(0)),
         ethylene, SiteRef(1, first_h(1)),
     )
-    assert not res.ok
-    assert "不饱和" in res.error or "饱和" in res.error
+    assert res.ok
+    assert res.junction is not None and res.junction.bond_type == 1
+
+    # 旧规则：拒绝不饱和 2H 位点成键
+    strict_splice = SpliceConfig(allow_unsaturated_2h_as_1h=False)
+    rejected = chem.splice_molecules(
+        ethylene, SiteRef(0, first_h(0)),
+        ethylene, SiteRef(1, first_h(1)), strict_splice,
+    )
+    assert not rejected.ok
+    assert "不饱和" in rejected.error or "饱和" in rejected.error
 
 
 def test_junction_dihedral_ring_plane_and_torsion(mol_from_smiles):

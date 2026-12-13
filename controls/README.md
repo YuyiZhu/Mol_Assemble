@@ -98,14 +98,14 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 
 ## =CH2 作为 1H 单键位点
 
-默认不启用；需要同时打开片段位点规则和组合拼接规则：
+默认启用；片段侧和组合侧都默认按 1H 位点处理。若需恢复旧规则（排除 =CH2），显式设为 false：
 
 ```json
 "ingest": {
-  "allow_unsaturated_2h_as_1h": true
+  "allow_unsaturated_2h_as_1h": false
 },
 "assembly": {
-  "splice": {"allow_unsaturated_2h_as_1h": true}
+  "splice": {"allow_unsaturated_2h_as_1h": false}
 }
 ```
 
