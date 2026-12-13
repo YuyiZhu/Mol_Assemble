@@ -283,6 +283,7 @@ class FragmentIngestor:
             site_config=SiteConfig(
                 elements=tuple(self.config.site_elements),
                 include_methyl=bool(self.config.include_methyl),
+                allow_unsaturated_2h_as_1h=bool(self.config.allow_unsaturated_2h_as_1h),
             )
         )
 

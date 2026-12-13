@@ -466,6 +466,7 @@ class _Runner:
                 "bond_type": config.splice.bond_type,
                 "sanitize": config.splice.sanitize,
                 "torsion_samples": config.splice.torsion_samples,
+                "allow_unsaturated_2h_as_1h": bool(config.splice.allow_unsaturated_2h_as_1h),
             },
             "assess": _assess_config_to_dict(config),
             "xtb_filter": {

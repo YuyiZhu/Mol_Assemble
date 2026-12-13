@@ -335,8 +335,19 @@ def find_coupling_sites(
             continue
         if not cfg.include_aromatic and atom.GetIsAromatic():
             continue
-        # 2H 饱和碳才能形成双键；不饱和 2H 碳（如 =CH2）不是有效结合位点
+        # 2H 饱和碳才能形成双键；不饱和 2H 碳（如 =CH2）不是有效双键位点。
+        # 可选规则：把 =CH2 当作 1H 单键位点（删除一个 H，保留原有 C=C）。
         if symbol == "C" and len(h_neighbors) == 2 and not is_saturated_carbon(atom):
+            if not cfg.allow_unsaturated_2h_as_1h:
+                continue
+            if not can_form_bond(atom, int(cfg.bond_order_for_site)):
+                continue
+            ref = SiteRef(atom.GetIdx(), min(h_neighbors))
+            spec = _make_site_spec(mol, ref, ranks, heavy_degree=heavy_degree)
+            spec.h_count = 1
+            out.append(spec)
+            if len(out) >= int(cfg.max_sites_per_fragment):
+                break
             continue
         # 乙基上的 CH2（R–CH2–CH3）不作为结合位点
         if is_ethyl_ch2(atom):
@@ -761,6 +772,17 @@ def resolve_bond_order(
         raise ValueError("只允许碳原子作为结合位点（C–H）")
     parent_h = _site_hydrogen_indices(parent_mol, int(parent_site.atom_idx))
     fragment_h = _site_hydrogen_indices(fragment_mol, int(fragment_site.atom_idx))
+
+    def effective_h(atom, hs) -> int:
+        """=CH2 在允许规则下按 1H 处理（删一个 H，保留双键）。"""
+        if (
+            len(hs) == 2
+            and atom.GetAtomicNum() == 6
+            and not is_saturated_carbon(atom)
+            and bool(getattr(cfg, "allow_unsaturated_2h_as_1h", False))
+        ):
+            return 1
+        return len(hs)
     for label, atom, hs in (
         ("parent", parent_atom, parent_h),
         ("fragment", fragment_atom, fragment_h),
@@ -772,16 +794,18 @@ def resolve_bond_order(
             raise ValueError(f"{label} 位点是乙基上的 CH2（2H），不作为结合位点")
         if len(hs) not in (1, 2):
             raise ValueError(f"{label} 位点 H 数={len(hs)}，只支持 1H/2H 碳位点")
-    if len(parent_h) == 1 and len(fragment_h) == 1:
+    parent_effective = effective_h(parent_atom, parent_h)
+    fragment_effective = effective_h(fragment_atom, fragment_h)
+    if parent_effective == 1 and fragment_effective == 1:
         order = 1
-    elif len(parent_h) == 2 and len(fragment_h) == 2:
+    elif parent_effective == 2 and fragment_effective == 2:
         # 2H+2H 只在两个位点都是饱和 C 时形成双键；含双/三/芳香键的 C 为不饱和，不成键
         if not is_saturated_carbon(parent_atom) or not is_saturated_carbon(fragment_atom):
             raise ValueError("2H 位点含不饱和碳（成键前有双键/芳香键），不能形成双键")
         order = 2
     else:
         raise ValueError(
-            f"位点 H 数不匹配：parent {len(parent_h)}H + fragment {len(fragment_h)}H；"
+            f"位点 H 数不匹配：parent {parent_effective}H + fragment {fragment_effective}H；"
             "规则为 1H+1H→单键、2H+2H→双键，混合不成键"
         )
     declared = int(getattr(cfg, "bond_type", 0) or 0)

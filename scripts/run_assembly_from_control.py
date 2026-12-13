@@ -25,6 +25,10 @@ def main() -> int:
     print(f"imported fragments: {report.imported_fragments}")
     if report.auto_cores:
         print(f"auto cores: {report.auto_cores}")
+    if report.skipped_runs:
+        print(f"skipped runs: {len(report.skipped_runs)}")
+        for skipped in report.skipped_runs:
+            print(f"  skipped core={skipped.get('core_id')} layers={skipped.get('layers')}: {skipped.get('error')}")
     print(f"products: {len(report.products)}  statuses: {report.statuses}")
     print(f"verification: {report.verification_ok}/{len(report.products)} ok")
     for product in report.products:

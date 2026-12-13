@@ -413,7 +413,7 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 | `allow_terminal_monotopic` | `true` | 最外层是否允许单点片段 |
 | `growth_site_strategy` | `farthest` | `farthest` / `first` / `all` |
 | `assess` | 默认阈值 | 结构评估/评分参数 |
-| `splice` | 默认 | 拼接几何参数 |
+| `splice` | 默认 | 拼接几何参数；含 `allow_unsaturated_2h_as_1h` |
 | `xtb_filter` | 关闭 | 每步 xTB 优化 + 二面角过滤（与 `ff_filter` 互斥）；`gfn:"ff"` 使用 xTB 的 GFN-FF（`--gfnff`） |
 | `ff_filter` | 关闭 | 每步 MMFF/UFF 优化 + 二面角过滤，`{"enabled":true,"ff":"MMFF","max_dihedral_deg":60,"max_iters":500}`；快于 xTB |
 
@@ -1004,7 +1004,11 @@ python3 scripts/benchmark.py --out docs/04_benchmark_data.md
 
 本轮要点：**身份计算剔除 3D 构象/atom map**（InChI 不再因构象差异产生不同 key）；InChI 失败时最终产物跨 run 去重使用 canonical SMILES 兜底；**原仓库清理**：预组合产物与原型源码均已删除、不再随项目分发，仅保留两个输入片段于 `examples/original_repo/`（见「已知限制」）；**CSV 片段提供流水线**：增量导入状态机 + 片段级 InChIKey 去重 + ETKDG/力场/xTB 两阶段 3D（xTB 可选、auto 回退）+ `core suggest/extract` 自动核心 + `assembly run --core-units auto`；**回放校验**模拟 arm molblock 跨进程序列化边界（修复新手性中心回放误报 InChIKey mismatch）；**中间态评估**新增 `assembly run --assess-intermediates`（core + arm 一起评估）；`python3 -m molassembly.cli demo --workdir /tmp/demo_test --layers 2 --workers 4 --force` 已由项目维护者端到端验证通过（片段→组合→评估→去重→查询→追溯回放→导出，4568 拼接/2078 产物/570 arm）；`python3 -m pip wheel --no-deps .` 可构建 `molassembly-0.2.0` wheel，安装后 `molassembly --help` 可用；`uv run pytest tests/ -q` 当前 **204 passed**。
 
-**当前偶联化学规则（v0.2.3）**：结合位点仅允许**碳原子**、**甲基（CH3）不作为位点**；新键键级由两位点 H 数决定：**1H+1H → 单键，2H+2H → 双键，1H+2H（或其它不匹配）不成键**；**2H+2H 还要求两位点碳均为饱和 C（成键前不含双键/芳香键）**，不饱和 2H 碳（如 =CH2）不再作为有效位点；非碳/甲基/乙基 CH2 位点直接拒绝；乙基上的 2H 碳（R–CH2–CH3）同样不作位点。**每个新键独立判定：core/中间体的左、右两侧可以一侧单键、另一侧双键**（例如左侧 1H 端基成单键、右侧 2H 端基成双键），不要求整个分子所有新键同型。 **对称组合模式**（`assembly run --symmetric`）：CORE 取对称位点（1 个或 2 个相同 fragment），两臂使用相同 fragment 的对称位点逐层生长，只枚举 C2 对称产物。
+**当前偶联化学规则（v0.2.3）**：结合位点仅允许**碳原子**、**甲基（CH3）不作为位点**；新键键级由两位点 H 数决定：**1H+1H → 单键，2H+2H → 双键，1H+2H（或其它不匹配）不成键**；**2H+2H 还要求两位点碳均为饱和 C（成键前不含双键/芳香键）**，不饱和 2H 碳（如 =CH2）不再作为有效位点；非碳/甲基/乙基 CH2 位点直接拒绝；乙基上的 2H 碳（R–CH2–CH3）同样不作位点。**可选规则**：`allow_unsaturated_2h_as_1h=true` 时，`=CH2` 按 **1H 单键位点**处理
+（删除一个 H、保留原 C=C；默认关闭，旧规则仍排除不饱和 2H 碳）；
+片段侧由 `ingest` 控制，组合侧还要在 `assembly.splice` 打开同名开关。
+
+**每个新键独立判定：core/中间体的左、右两侧可以一侧单键、另一侧双键**（例如左侧 1H 端基成单键、右侧 2H 端基成双键），不要求整个分子所有新键同型。 **对称组合模式**（`assembly run --symmetric`）：CORE 取对称位点（1 个或 2 个相同 fragment），两臂使用相同 fragment 的对称位点逐层生长，只枚举 C2 对称产物。
 
 **可选：每步拼接后 xTB 优化 + 连接位点二面角过滤**（`assembly run --xtb-opt`，GFN1，默认阈值 60°）：每次 splice 后运行 `xtb --opt --gfn 1`，计算新键连接位点二面角，超过阈值则丢弃该分支继续尝试其他片段；代价很高，适合小规模/重点分支。`fragments ingest`/`fragments build` 默认 `--site-elements C` 且排除甲基；`assembly` 自动按 H 数决定键级（`--core-open-sites` 可指定核心左右臂开放位点）。
 

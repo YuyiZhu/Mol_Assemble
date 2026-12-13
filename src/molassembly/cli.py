@@ -171,6 +171,7 @@ def cmd_fragments_build(args: argparse.Namespace) -> int:
         site_config=SiteConfig(
             elements=tuple(x.strip() for x in args.site_elements.split(",") if x.strip()),
             include_methyl=bool(args.include_methyl_sites),
+            allow_unsaturated_2h_as_1h=bool(args.allow_unsaturated_2h_as_1h),
         )
     )
     explicit = None
@@ -442,9 +443,11 @@ def cmd_fragments_ingest(args: argparse.Namespace) -> int:
         site_config = SiteConfig(
             elements=tuple(x.strip() for x in args.site_elements.split(",") if x.strip()),
             include_methyl=bool(args.include_methyl_sites),
+            allow_unsaturated_2h_as_1h=bool(args.allow_unsaturated_2h_as_1h),
         )
         config.site_elements = tuple(site_config.elements)
         config.include_methyl = bool(site_config.include_methyl)
+        config.allow_unsaturated_2h_as_1h = bool(site_config.allow_unsaturated_2h_as_1h)
         library = _library_from_db(db, site_config=site_config)
         report = FragmentIngestor(db, config, library=library).run(
             args.csv, progress=_ingest_progress_printer(not args.quiet)
@@ -1139,6 +1142,8 @@ def build_parser() -> argparse.ArgumentParser:
                          help="允许作为结合位点的元素，逗号分隔（默认仅 C）")
     p_build.add_argument("--include-methyl-sites", action="store_true",
                          help="把甲基 CH3 也作为结合位点（默认排除）")
+    p_build.add_argument("--allow-unsaturated-2h-as-1h", action="store_true",
+                         help="把 =CH2 当作 1H 单键位点（默认排除）")
     p_build.set_defaults(func=cmd_fragments_build)
     p_list = fsub.add_parser("list", help="列出片段")
     add_db(p_list)
@@ -1175,6 +1180,8 @@ def build_parser() -> argparse.ArgumentParser:
                           help="允许作为结合位点的元素，逗号分隔（默认仅 C）")
     p_ingest.add_argument("--include-methyl-sites", action="store_true",
                           help="把甲基 CH3 也作为结合位点（默认排除；用户规则：甲基不成键）")
+    p_ingest.add_argument("--allow-unsaturated-2h-as-1h", action="store_true",
+                          help="把 =CH2 当作 1H 单键位点（默认排除）")
     p_ingest.add_argument("--method", choices=["auto", "ff", "xtb", "none"], default="auto",
                           help="3D 优化方法：auto(xTB可用则用)/ff/xtb/none")
     p_ingest.add_argument("--ff", choices=["MMFF", "UFF"], default="MMFF", help="力场（默认 MMFF94）")

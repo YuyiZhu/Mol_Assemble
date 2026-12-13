@@ -40,6 +40,7 @@ class ControlRunReport:
     imported_fragments: list[str] = field(default_factory=list)
     auto_cores: list[str] = field(default_factory=list)
     ingest_summary: dict = field(default_factory=dict)
+    skipped_runs: list[dict] = field(default_factory=list)
     products: list[ProductRecord] = field(default_factory=list)
     verification_ok: int = 0
     error: str | None = None
@@ -54,6 +55,14 @@ class ControlRunReport:
         for product in self.products:
             counts[product.status] = counts.get(product.status, 0) + 1
         return counts
+
+
+def _is_core_filter_failure(error: str | None) -> bool:
+    """两片段 core 在构建/几何过滤阶段失败时，允许跳过该 core 继续下一个。"""
+    text = str(error or "")
+    return ("两片段核心" in text or "两片段 core" in text) and (
+        "二面角" in text or "优化失败" in text or "构建失败" in text
+    )
 
 
 def _run_assembly_job(task: tuple[str, int | None, int | None, AssemblyConfig]) -> dict:
@@ -152,6 +161,7 @@ class ControlFileRunner:
             id_col=str(id_col),
             site_elements=site_elements,
             include_methyl=bool(ingest_data.get("include_methyl", False)),
+            allow_unsaturated_2h_as_1h=bool(ingest_data.get("allow_unsaturated_2h_as_1h", False)),
             limit=(int(ingest_data["limit"]) if ingest_data.get("limit") is not None else None),
             overwrite=bool(ingest_data.get("overwrite", False)),
             prep=PrepConfig(
@@ -297,6 +307,9 @@ class ControlFileRunner:
                 target = Database(self.target_db_path, create=False)
                 for item in results:
                     if not item.get("ok"):
+                        if auto and _is_core_filter_failure(item.get("error")):
+                            report.skipped_runs.append(item)
+                            continue
                         raise ControlFileError(
                             f"组合失败（{item.get('core_id')}, layers={item.get('layers')}）：{item.get('error')}"
                         )
@@ -305,10 +318,20 @@ class ControlFileRunner:
                 for core_id, layer_value, config in jobs:
                     result = self._run_single(target, library, config)
                     if not result.ok:
+                        if auto and _is_core_filter_failure(result.error):
+                            report.skipped_runs.append({
+                                "core_id": core_id,
+                                "layers": layer_value,
+                                "error": result.error,
+                            })
+                            continue
                         raise ControlFileError(
                             f"组合失败（{core_id or 'core'}, layers={layer_value}）：{result.error}"
                         )
                     report.run_ids.append(result.run_id)
+
+            if not report.run_ids and report.skipped_runs:
+                raise ControlFileError("所有 core 候选都在构建/几何过滤阶段失败，没有产生组合 run")
 
             run_ids = set(report.run_ids)
             report.products = [

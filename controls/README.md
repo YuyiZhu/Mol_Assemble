@@ -13,7 +13,7 @@
 | `clean` | true 时运行前删除 **prod_db**（不删 frag_db；默认 false） |
 | `parallel_runs` | 同时跑几个独立组合 run（默认 1）；每个 run 有独立 run_id，共享 prod_db |
 | `fragments` | 从 frag_db 导入 prod_db 的片段 ID；`"all"` 全部 |
-| `ingest` | 可选：`method`（默认 ff）/`workers`/`smiles_col`/`name_col`/`id_col`/`xtb_bin`/`xtb_gfn`（"ff"=GFN-FF）/`require_xtb` 等 |
+| `ingest` | 可选：`method`（默认 ff）/`workers`/`smiles_col`/`name_col`/`id_col`/`xtb_bin`/`xtb_gfn`（"ff"=GFN-FF）/`require_xtb`/`allow_unsaturated_2h_as_1h` 等 |
 | `auto_core` | 自动对称 core：`types` / `max_per_type` / `all_sites` |
 | `assembly` | 组合参数（core/layers/fragment_ids/symmetric/n_workers/max_products/xtb_filter/ff_filter 等；`layers` 可写 `[1,2]`，对称模式会并行候选 job） |
 | `output` | 可选；组合阶段建议不写，只存 DB |
@@ -95,3 +95,23 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 - 同一 `frag_db` 可反复导入不同 CSV，InChIKey 去重；
 - 组合阶段只写 `prod_db`，需要 SDF/CSV/PNG 时再用 `export_products.py`。
 
+
+## =CH2 作为 1H 单键位点
+
+默认不启用；需要同时打开片段位点规则和组合拼接规则：
+
+```json
+"ingest": {
+  "allow_unsaturated_2h_as_1h": true
+},
+"assembly": {
+  "splice": {"allow_unsaturated_2h_as_1h": true}
+}
+```
+
+已有片段库需要 `"overwrite": true` 重新导入，才会把 `=CH2` 重新识别为 1H 位点。
+
+## core 过滤失败跳过
+
+auto_core 的某个两片段 core 在构建/MMFF/xTB 过滤阶段失败时，控制文件会跳过该 core，
+继续尝试下一个候选；全部失败才报错。
