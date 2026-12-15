@@ -423,6 +423,9 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 > 尝试其他片段；统计写入 `stats.xtb_opt / xtb_rejected / xtb_fail`。
 > 两片段 core 的 join 本身也会单独做一次 xTB 优化+二面角检查；每层左右各一次。
 > 对称模式的候选片段 job 会按 `n_workers` 用线程池并行（xTB 外部进程可并行），SQLite 写入仍由主线程串行；`assess_intermediates` 仍暂不作用于对称中间态。
+> **CPU 利用提示**：`ff_filter`/MMFF 是 Python 线程内的 CPU 计算，受 GIL 限制，单个 run 通常只占约 1 个 CPU 核；
+> 要利用多核，可设顶层 `parallel_runs` 同时跑多个 run（推荐给每个 run 设 `n_workers:1`），
+> 或改用 `xtb_filter` 的 GFN-FF（外部 xTB 进程可并行）。
 >
 > **xTB GFN-FF**：在 `xtb_filter` 中设 `"gfn": "ff"`，底层命令为
 > `xtb --opt --gfnff`，不是 `--gfn 0`。适合每层过滤但想避开 GFN1/2 的耗时；
