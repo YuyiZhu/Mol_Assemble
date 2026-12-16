@@ -270,8 +270,15 @@ class ControlFileRunner:
                 else:
                     max_per_type = int(raw_limit)
                 all_sites = bool(auto.get("all_sites", False)) if isinstance(auto, dict) else False
+                pick_mode = str(auto.get("pick_mode", "best")) if isinstance(auto, dict) else "best"
+                pick_seed = int(auto.get("pick_seed", 0)) if isinstance(auto, dict) else 0
                 cores = AutoCoreSelector(
-                    library, types=types, max_per_type=max_per_type, all_sites=all_sites
+                    library,
+                    types=types,
+                    max_per_type=max_per_type,
+                    all_sites=all_sites,
+                    pick_mode=pick_mode,
+                    pick_seed=pick_seed,
                 ).select()
                 if not cores:
                     raise ControlFileError("auto_core 未从片段库找到对称 core")

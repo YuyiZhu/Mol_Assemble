@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import os
+import random
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -879,12 +880,40 @@ def run_symmetric_assembly(
         return result
 
 
+def _order_core_candidates(
+    items: list[tuple[float, CoreSpec]],
+    pick_mode: str,
+    pick_seed: int,
+) -> list[tuple[float, CoreSpec]]:
+    """按 pick_mode 排列候选 core。
+
+    - best/distance/ranked：按开放位点距离降序（默认，保持旧行为）；
+    - sequential：保持片段库/位点枚举顺序；
+    - random：用 pick_seed 随机打乱。
+    """
+    mode = str(pick_mode or "best").strip().lower()
+    ordered = list(items)
+    if mode in {"best", "distance", "ranked"}:
+        ordered.sort(key=lambda item: -item[0])
+    elif mode == "sequential":
+        pass
+    elif mode == "random":
+        random.Random(int(pick_seed)).shuffle(ordered)
+    else:
+        raise ValueError(
+            f"未知 auto_core.pick_mode={pick_mode!r}（可选 best/sequential/random）"
+        )
+    return ordered
+
+
 def find_auto_symmetric_cores(
     library: FragmentLibrary,
     *,
     types: tuple[str, ...] = ("single", "double"),
     max_per_type: int | None = 1,
     all_sites: bool = False,
+    pick_mode: str = "best",
+    pick_seed: int = 0,
 ) -> list[CoreSpec]:
     """从片段库自动挑选对称 core（单片段 / 双片段）。
 
@@ -946,7 +975,7 @@ def find_auto_symmetric_cores(
                 continue
             if seed.ok and seed.mol is not None and _symmetric_open_pair(seed.mol, seed.open_sites):
                 singles.append((best[0], core))
-        singles.sort(key=lambda item: -item[0])
+        singles = _order_core_candidates(singles, pick_mode, pick_seed)
         cores.extend(core for _, core in (singles if max_per_type is None else singles[:max_per_type]))
 
     if "double" in types:
@@ -995,7 +1024,7 @@ def find_auto_symmetric_cores(
                                     if seed.ok and seed.mol is not None and _symmetric_open_pair(seed.mol, seed.open_sites):
                                         dist = _distance(probe.mol, items[a][1].atom_idx, items[b][1].atom_idx)
                                         doubles.append((dist, trial))
-            doubles.sort(key=lambda item: -item[0])
+            doubles = _order_core_candidates(doubles, pick_mode, pick_seed)
             cores.extend(core for _, core in (doubles if max_per_type is None else doubles[:max_per_type]))
             return cores
 
@@ -1042,7 +1071,7 @@ def find_auto_symmetric_cores(
                             break
                     if found:
                         break
-        doubles.sort(key=lambda item: -item[0])
+        doubles = _order_core_candidates(doubles, pick_mode, pick_seed)
         cores.extend(core for _, core in (doubles if max_per_type is None else doubles[:max_per_type]))
     return cores
 
@@ -1066,11 +1095,15 @@ class AutoCoreSelector:
         types: tuple[str, ...] = ("single", "double"),
         max_per_type: int | None = 1,
         all_sites: bool = False,
+        pick_mode: str = "best",
+        pick_seed: int = 0,
     ) -> None:
         self.library = library
         self.types = types
         self.max_per_type = max_per_type
         self.all_sites = bool(all_sites)
+        self.pick_mode = str(pick_mode or "best")
+        self.pick_seed = int(pick_seed)
 
     def select(self) -> list[CoreSpec]:
         """返回按对称性/位点距离挑选出的 core 列表。"""
@@ -1079,4 +1112,6 @@ class AutoCoreSelector:
             types=self.types,
             max_per_type=self.max_per_type,
             all_sites=self.all_sites,
+            pick_mode=self.pick_mode,
+            pick_seed=self.pick_seed,
         )
