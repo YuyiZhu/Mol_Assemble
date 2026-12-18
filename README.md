@@ -377,7 +377,7 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 | `require_xtb` | `false` | xTB 不可用时是否 FAILED 而不是回退力场 |
 
 `ingest` 可省略；默认 FF/MMFF、片段跨批次按 InChIKey 去重。
-**CSV 的 `id` 列默认既不作为 `fragment_id`，也不作为 `name`**：新片段自动得到唯一 ID（12 位 UUID 十六进制，如 `9e5466eed8a8`）；没有 `name`/`title` 列时 display name 使用 `frag-<行号>`。只有显式设置 `ingest.id_col` 才沿用 CSV ID（高级用法；若与库中已有 fragment_id 冲突但结构不同，该行会 FAILED）。
+**CSV 的 `id` 列默认既不作为 `fragment_id`，也不作为 `name`**：新片段自动得到唯一 ID（12 位 UUID 十六进制，如 `9e5466eed8a8`）；没有 `name`/`title` 列时 `name` 留空，不再自动生成 `frag-<行号>`。只有显式设置 `ingest.id_col` 才沿用 CSV ID（高级用法；若与库中已有 fragment_id 冲突但结构不同，该行会 FAILED）。
 
 ### `auto_core`：自动对称 core
 

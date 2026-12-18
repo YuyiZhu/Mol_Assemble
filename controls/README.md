@@ -90,7 +90,7 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 ```
 
 - 路径相对当前目录（通常是项目根目录）；
-- `input_csv` 的新片段默认自动生成唯一 12 位 UUID ID（如 `9e5466eed8a8`）；CSV 的 `id` 列默认既不作 `fragment_id` 也不作 `name`；
+- `input_csv` 的新片段默认自动生成唯一 12 位 UUID ID（如 `9e5466eed8a8`）；CSV 的 `id` 列默认既不作 `fragment_id` 也不作 `name`；没有 `name`/`title` 列时 `name` 为空；
 - 片段 3D 获取默认 `ff`（MMFF），不需要 xTB；
 - 同一 `frag_db` 可反复导入不同 CSV，InChIKey 去重；
 - 组合阶段只写 `prod_db`，需要 SDF/CSV/PNG 时再用 `export_products.py`。

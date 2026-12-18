@@ -48,7 +48,8 @@ def test_ingest_csv_reads_and_handles_optional_name(tmp_path):
     path = _write_csv(tmp_path / "no_name.csv", [("", "c1ccccc1"), ("", "CCO")], with_name=False)
     rows = read_smiles_csv(path, _config())
     assert [r["smiles"] for r in rows] == ["c1ccccc1", "CCO"]
-    assert all(r["name"].startswith("frag-") for r in rows)
+    # 没有 name/title 列时不自动生成 display name
+    assert [r["name"] for r in rows] == ["", ""]
 
     path2 = _write_csv(tmp_path / "with_name.csv", [("苯", "c1ccccc1")])
     rows2 = read_smiles_csv(path2, _config())

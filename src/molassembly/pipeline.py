@@ -253,7 +253,7 @@ def read_smiles_csv(path: str | Path, config: IngestConfig) -> list[dict[str, An
         rows.append(
             {
                 "row_index": index,
-                "name": name or f"frag-{index}",
+                "name": name,
                 "smiles": smiles,
                 "explicit_id": explicit_id,
             }
