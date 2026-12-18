@@ -505,6 +505,43 @@ id,smiles
 - `--limit N` 只导出前 N 个；
 - `--no-header` 不写表头。
 
+### 从组合产物库导出片段
+
+组合产物库（`products.db`）通常也包含 `fragments` 表；可以导出其中的片段：
+
+```bash
+python scripts/export_product_fragments.py \
+  --db db/products.db \
+  --out product_fragments.csv
+```
+
+只导出实际参与组合的片段：
+
+```bash
+python scripts/export_product_fragments.py \
+  --db db/products.db \
+  --used-only --run-id latest \
+  --out used_fragments_latest.csv
+```
+
+参数：
+
+| 参数 | 说明 |
+|---|---|
+| `--db` | 组合产物数据库，必填 |
+| `--out` | 输出 CSV；为空输出 stdout |
+| `--used-only` | 只导出在装配节点中被引用到的片段 |
+| `--run-id` | 配合 `--used-only`：`all`（默认）/`latest`/具体 run_id |
+| `--order` | `id`（默认自然排序）/`db`（插入顺序） |
+| `--limit` | 只导出前 N 个 |
+| `--no-header` | 不写表头 |
+
+`--used-only` 统计来源：
+
+- `products.fragment_id`：每层接入的片段；
+- `products.seed_fragment_ids_json`：core 的组成片段；
+- 按 `run_id` 过滤后取并集。
+
 完整字段说明另见 [controls/README.md](controls/README.md)。
 
 ---
@@ -543,6 +580,7 @@ molecule_assemble/
 │   ├── export_products.py
 │   ├── random_sample_geometries.py  # 从产物 DB 随机抽样 3D 几何文件
 │   ├── export_fragments.py          # 从片段 DB 导出 id,smiles CSV
+│   ├── export_product_fragments.py  # 从组合产物 DB 导出片段 id,smiles
 │   ├── make_examples.py / benchmark.py / build_report.py
 ├── docs/
 │   ├── architecture.md          # 架构说明（分层/数据流/扩展点）
