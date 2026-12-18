@@ -482,6 +482,29 @@ ROW_NUMBER() OVER (ORDER BY product_id)
 支持 `--run-id latest|all|<id>`、`--status pass|warn|reject`、`--formula`、`--min-score`；
 `--format` 可选 `sdf` / `mol` / `xyz`；默认不会覆盖已有文件，使用 `--overwrite` 覆盖。
 
+### 从片段库导出 id,smiles
+
+```bash
+python scripts/export_fragments.py \
+  --db db/fragments.db \
+  --out fragments_export.csv
+```
+
+输出：
+
+```csv
+id,smiles
+1,C12C3C=CC=CC=3OC1=CC1C3C=CC=CC=3OC=1C=2
+2,...
+```
+
+可选参数：
+
+- `--out` 为空时输出到 stdout；
+- `--order id`（默认，数字/ID 自然排序）或 `--order db`（数据库插入顺序）；
+- `--limit N` 只导出前 N 个；
+- `--no-header` 不写表头。
+
 完整字段说明另见 [controls/README.md](controls/README.md)。
 
 ---
@@ -519,6 +542,7 @@ molecule_assemble/
 │   ├── run_assembly_from_control.py
 │   ├── export_products.py
 │   ├── random_sample_geometries.py  # 从产物 DB 随机抽样 3D 几何文件
+│   ├── export_fragments.py          # 从片段 DB 导出 id,smiles CSV
 │   ├── make_examples.py / benchmark.py / build_report.py
 ├── docs/
 │   ├── architecture.md          # 架构说明（分层/数据流/扩展点）
