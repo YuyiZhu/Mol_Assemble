@@ -542,6 +542,33 @@ python scripts/export_product_fragments.py \
 - `products.seed_fragment_ids_json`：core 的组成片段；
 - 按 `run_id` 过滤后取并集。
 
+### 删除组合产物库中的片段及其组合树
+
+例如删除片段 24、26、31，以及由它们参与组合的节点：
+
+```bash
+# 1. 先 dry-run 看会删什么
+python scripts/delete_product_fragments.py \
+  --db db/products.db \
+  --fragment-ids 24,26,31
+
+# 2. 备份后执行
+python scripts/delete_product_fragments.py \
+  --db db/products.db \
+  --fragment-ids 24,26,31 \
+  --backup db/products.before_delete.db \
+  --apply
+```
+
+删除规则：
+
+- 删除 `fragments` 表中的目标片段；
+- 删除 `fragment_id` 命中目标片段的节点；
+- 删除 `seed_fragment_ids_json` 命中目标片段的 core；
+- 删除这些节点的全部后代（沿 `parent_id`）；
+- 删除后没有节点的 run 会被删除；仍有节点的 run 会重算 `stats_json` 的节点计数；
+- 默认只 dry-run；`--apply` 才写入；建议先用 `--backup` 做 SQLite 在线备份。
+
 完整字段说明另见 [controls/README.md](controls/README.md)。
 
 ---
@@ -581,6 +608,7 @@ molecule_assemble/
 │   ├── random_sample_geometries.py  # 从产物 DB 随机抽样 3D 几何文件
 │   ├── export_fragments.py          # 从片段 DB 导出 id,smiles CSV
 │   ├── export_product_fragments.py  # 从组合产物 DB 导出片段 id,smiles
+│   ├── delete_product_fragments.py  # 删除产物 DB 中指定片段及其组合树
 │   ├── make_examples.py / benchmark.py / build_report.py
 ├── docs/
 │   ├── architecture.md          # 架构说明（分层/数据流/扩展点）
