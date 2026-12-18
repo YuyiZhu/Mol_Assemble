@@ -170,8 +170,6 @@ def _backup(db_path: Path, backup_path: Path) -> None:
 def apply_deletion(con: sqlite3.Connection, plan: dict) -> dict:
     """在事务中执行删除。调用者负责提交/回滚。"""
     fragments = plan["fragment_ids"]
-    affected = plan["affected_ids"]
-    affected_runs = list(plan["affected_by_run"])
 
     for pid in plan["delete_order"]:
         con.execute("DELETE FROM products WHERE product_id = ?", (int(pid),))
