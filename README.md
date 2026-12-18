@@ -569,6 +569,26 @@ python scripts/delete_product_fragments.py \
 - 删除后没有节点的 run 会被删除；仍有节点的 run 会重算 `stats_json` 的节点计数；
 - 默认只 dry-run；`--apply` 才写入；建议先用 `--backup` 做 SQLite 在线备份。
 
+### 查看数据库关键字 / schema
+
+```bash
+python scripts/db_keywords.py --db db/products.db
+```
+
+输出表、列、主键、外键、索引等关键字；可选格式：
+
+```bash
+# JSON（机器可读）
+python scripts/db_keywords.py --db db/products.db --format json \
+  --out products_schema.json
+
+# 建表/索引 DDL
+python scripts/db_keywords.py --db db/products.db --format sql
+
+# 写入文件
+python scripts/db_keywords.py --db db/products.db --out schema.txt
+```
+
 完整字段说明另见 [controls/README.md](controls/README.md)。
 
 ---
@@ -609,6 +629,7 @@ molecule_assemble/
 │   ├── export_fragments.py          # 从片段 DB 导出 id,smiles CSV
 │   ├── export_product_fragments.py  # 从组合产物 DB 导出片段 id,smiles
 │   ├── delete_product_fragments.py  # 删除产物 DB 中指定片段及其组合树
+│   ├── db_keywords.py               # 读取数据库表/列/索引等 schema 关键字
 │   ├── make_examples.py / benchmark.py / build_report.py
 ├── docs/
 │   ├── architecture.md          # 架构说明（分层/数据流/扩展点）
