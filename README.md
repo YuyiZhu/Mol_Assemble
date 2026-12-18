@@ -377,6 +377,7 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 | `require_xtb` | `false` | xTB 不可用时是否 FAILED 而不是回退力场 |
 
 `ingest` 可省略；默认 FF/MMFF、`id` 自动识别、片段跨批次按 InChIKey 去重。
+若 CSV 的 `id` 列与库中已有 `fragment_id` 相同但结构不同，该行会 FAILED，避免覆盖旧片段导致产物引用失配。
 
 ### `auto_core`：自动对称 core
 

@@ -115,3 +115,10 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 
 auto_core 的某个两片段 core 在构建/MMFF/xTB 过滤阶段失败时，控制文件会跳过该 core，
 继续尝试下一个候选；全部失败才报错。
+
+## 片段 ID 规则
+
+- CSV 的 `id` 列（或 `ingest.id_col` 指定列）直接作为 `fragment_id`；
+- 无 id 时自动生成 `<name>-<hash8>`；
+- 相同 InChIKey 的重复片段默认跳过（`overwrite:true` 会覆盖并保留原 ID）；
+- 复用已有 `fragment_id` 但 InChIKey 不同会 FAILED，不会覆盖旧片段。

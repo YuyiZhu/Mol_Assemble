@@ -371,6 +371,18 @@ class FragmentIngestor:
         batch_seen: dict[str, IngestRow] = {}
         refresh: list[tuple[IngestRow, FragmentSpec]] = []
         for row in validated:
+            # fragment_id 是主键：如果 CSV 复用了已有 ID 但结构变了，拒绝覆盖，
+            # 否则旧产物库对旧 ID 的引用会失去可追溯性。
+            if row.fragment_id:
+                existing_by_id = self.db.get_fragment(row.fragment_id)
+                if existing_by_id is not None and existing_by_id.inchi_key != row.inchi_key:
+                    row.error = (
+                        f"fragment_id 冲突：{row.fragment_id!r} 已存在，但 InChIKey 不同 "
+                        f"({existing_by_id.inchi_key} != {row.inchi_key})；"
+                        "请使用新的 fragment_id，或先删除旧片段"
+                    )
+                    row.transition(IngestState.FAILED, error=row.error)
+                    continue
             existing_db = self.db.find_fragment_by_inchi_key(row.inchi_key) if row.inchi_key in db_keys else None
             first_same_batch = batch_seen.get(row.inchi_key)
             if first_same_batch is not None:
