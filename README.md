@@ -364,7 +364,7 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 | `workers` | `8` | 片段 3D 获取/优化并行进程数 |
 | `smiles_col` | `smiles` | SMILES 列名（大小写不敏感自动识别） |
 | `name_col` | 自动 | 名称列；CSV 没有则留空 |
-| `id_col` | 自动 | `id` 列自动作为 fragment_id |
+| `id_col` | `""` | 不自动使用 CSV 的 id；显式指定列名时才作为 fragment_id（高级用法） |
 | `site_elements` | `("C",)` | 允许的偶联位点元素，可传 `"C,N,O"` 或列表 |
 | `include_methyl` | `false` | 是否把 CH3 当位点；默认排除 |
 | `ff` | `MMFF` | `MMFF` / `UFF` |
@@ -376,8 +376,8 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 | `xtb_timeout_sec` | `900` | 单片段 xTB 超时 |
 | `require_xtb` | `false` | xTB 不可用时是否 FAILED 而不是回退力场 |
 
-`ingest` 可省略；默认 FF/MMFF、`id` 自动识别、片段跨批次按 InChIKey 去重。
-若 CSV 的 `id` 列与库中已有 `fragment_id` 相同但结构不同，该行会 FAILED，避免覆盖旧片段导致产物引用失配。
+`ingest` 可省略；默认 FF/MMFF、片段跨批次按 InChIKey 去重。
+**CSV 的 `id` 列默认不作为 `fragment_id`**：新片段会得到自动生成的唯一 ID（`frag-<uuid12>`）；CSV 的 `id` 列在无 `name` 列时只作为显示名/行标识。只有显式设置 `ingest.id_col` 才沿用 CSV ID（高级用法；若与库中已有 fragment_id 冲突但结构不同，该行会 FAILED）。
 
 ### `auto_core`：自动对称 core
 

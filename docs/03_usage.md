@@ -239,7 +239,7 @@ name,smiles
 ```
 
 - **必需**：`smiles` 列（列名可用 `--smiles-col` 指定；别名 `smiles/smi/canonical_smiles`）；
-- **可选**：`name` 列（显示名，可用 `--name-col` 指定）、自定义 `fragment_id` 列（`--id-col`）；
+- **可选**：`name` 列（显示名，可用 `--name-col` 指定）；CSV 的 `id` 列默认只作为显示名；要使用自定义 `fragment_id` 需显式 `--id-col`，否则自动生成 `frag-<uuid12>`；
 - 空 `smiles` 行忽略；分隔符自动识别（CSV/TSV）；`examples/fragments.csv`（8 个片段）与 `examples/fragments_batch2.csv`（1 重复 + 2 新片段，用于演示跨批去重）可直接使用。
 
 #### 导入命令

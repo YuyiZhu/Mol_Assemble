@@ -88,7 +88,7 @@ c1ccncc1
 
 - 必须有 **`smiles`** 列（也识别 `smi`、`canonical_smiles`；可用 `--smiles-col` 指定）；
 - 可选 **`name`** 列（也识别 `title`、`id`；可用 `--name-col` 指定）；缺省时自动命名 `frag-<行号>`；
-- 可选 `--id-col` 指定自定义 `fragment_id`（不指定时按 `名称+InChIKey` 自动生成稳定 id）；
+- 可选 `--id-col` 指定自定义 `fragment_id`；默认不使用 CSV 的 id，自动生成唯一 `frag-<uuid12>`（同时在入库后保持稳定）；
 - 文件编码支持 UTF-8（含 BOM）与 GB18030；分隔符自动识别 `, ; tab |`；
 - 空 smiles 行自动忽略。
 

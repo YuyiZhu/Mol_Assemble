@@ -460,6 +460,12 @@ class FragmentIngestor:
                 if not result.ok:
                     raise ValueError(result.error or "3D 获取失败")
                 existing = refresh_map.get(id(row))
+                if existing is None and not row.fragment_id:
+                    # CSV 默认不提供 fragment_id：为每个新片段生成独立唯一 ID。
+                    candidate = f"frag-{uuid.uuid4().hex[:12]}"
+                    while self.db.get_fragment(candidate) is not None or candidate in self.library:
+                        candidate = f"frag-{uuid.uuid4().hex[:12]}"
+                    row.fragment_id = candidate
                 frag = self.library.add(
                     existing.name if existing is not None else row.name,
                     result.molblock,

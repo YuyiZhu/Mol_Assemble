@@ -144,9 +144,8 @@ class ControlFileRunner:
         smiles_col = ingest_data.get("smiles_col") or lower.get("smiles", "smiles")
         if smiles_col not in header:
             raise ControlFileError(f"input_csv 缺少 smiles 列；实际列：{header}")
+        # 默认不使用 CSV 的 id 作为 fragment_id；只有显式配置 ingest.id_col 才沿用 CSV id。
         id_col = ingest_data.get("id_col", "")
-        if not id_col and "id" in lower:
-            id_col = lower["id"]
         name_col = ingest_data.get("name_col", "")
         if not name_col and "name" in lower:
             name_col = lower["name"]
