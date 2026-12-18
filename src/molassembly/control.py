@@ -262,7 +262,10 @@ class ControlFileRunner:
 
             jobs: list[tuple[str | None, int | None, AssemblyConfig]] = []
             if auto:
-                types = tuple(auto.get("types", ["single", "double"])) if isinstance(auto, dict) else ("single", "double")
+                raw_types = auto.get("types", ["single", "double"]) if isinstance(auto, dict) else ["single", "double"]
+                if isinstance(raw_types, str):
+                    raw_types = [raw_types]
+                types = tuple(raw_types)
                 raw_limit = auto.get("max_per_type", 1) if isinstance(auto, dict) else 1
                 if raw_limit in ("all", "*", None):
                     max_per_type = None
