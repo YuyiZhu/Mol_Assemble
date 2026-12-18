@@ -90,7 +90,7 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 ```
 
 - 路径相对当前目录（通常是项目根目录）；
-- `input_csv` 的新片段默认自动生成唯一 `frag-<uuid12>` ID；CSV 的 `id` 列默认只作为显示名/行标识，不再自动作为 fragment_id；
+- `input_csv` 的新片段默认自动生成唯一 12 位 UUID ID（如 `9e5466eed8a8`）；CSV 的 `id` 列默认既不作 `fragment_id` 也不作 `name`；
 - 片段 3D 获取默认 `ff`（MMFF），不需要 xTB；
 - 同一 `frag_db` 可反复导入不同 CSV，InChIKey 去重；
 - 组合阶段只写 `prod_db`，需要 SDF/CSV/PNG 时再用 `export_products.py`。
@@ -118,7 +118,7 @@ auto_core 的某个两片段 core 在构建/MMFF/xTB 过滤阶段失败时，控
 
 ## 片段 ID 规则
 
-- CSV 的 `id` 列默认**不**作为 `fragment_id`；只有显式配置 `ingest.id_col` 才使用指定列；
+- CSV 的 `id` 列默认**不**作为 `fragment_id`，也不作为 `name`；只有显式配置 `ingest.id_col` 才使用指定列；
 - 无 id 时自动生成 `<name>-<hash8>`；
 - 相同 InChIKey 的重复片段默认跳过（`overwrite:true` 会覆盖并保留原 ID）；
 - 复用已有 `fragment_id` 但 InChIKey 不同会 FAILED，不会覆盖旧片段。

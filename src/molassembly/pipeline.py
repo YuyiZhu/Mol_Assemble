@@ -238,7 +238,8 @@ def read_smiles_csv(path: str | Path, config: IngestConfig) -> list[dict[str, An
         raise ValueError(
             f"CSV 中找不到 SMILES 列（期望 {config.smiles_col!r} 或 smiles/smi）；实际列：{headers}"
         )
-    name_col = _pick_column(headers, config.name_col, aliases=("name", "title", "id"))
+    # CSV 的 id 列不自动作为 name；只有 name/title 列才作为显示名。
+    name_col = _pick_column(headers, config.name_col, aliases=("name", "title"))
     id_col = _pick_column(headers, config.id_col, aliases=("fragment_id",)) if config.id_col else None
     rows: list[dict[str, Any]] = []
     for index, raw in enumerate(reader):
@@ -462,9 +463,9 @@ class FragmentIngestor:
                 existing = refresh_map.get(id(row))
                 if existing is None and not row.fragment_id:
                     # CSV 默认不提供 fragment_id：为每个新片段生成独立唯一 ID。
-                    candidate = f"frag-{uuid.uuid4().hex[:12]}"
+                    candidate = uuid.uuid4().hex[:12]
                     while self.db.get_fragment(candidate) is not None or candidate in self.library:
-                        candidate = f"frag-{uuid.uuid4().hex[:12]}"
+                        candidate = uuid.uuid4().hex[:12]
                     row.fragment_id = candidate
                 frag = self.library.add(
                     existing.name if existing is not None else row.name,
