@@ -194,6 +194,28 @@ auto_core 的某个两片段 core 在构建/MMFF/xTB 过滤阶段失败时，控
 core 过滤器失败时按 core 级处理：跳过该 core，继续其他 core。
 单片段 core 没有 join，auto_core 的 core 过滤器不会执行。
 
+## torsion 采样能量择优
+
+在 `assembly.splice` 中设置：
+
+```json
+"splice": {
+  "torsion_samples": 24,
+  "sample_select": "energy"
+}
+```
+
+- `sample_select: "geometry"`（默认）：用位阻启发式选一个角度；
+- `sample_select: "energy"`：对每个采样角度构建候选，分别用该阶段启用的 FF/xTB 优化，按
+  `(能量最小, clash_count 最小, min_contact_ratio 最大, 角度最小)` 选择。
+
+core 使用 `auto_core.ff_filter` / `auto_core.xtb_filter`；每层使用
+`assembly.ff_filter` / `assembly.xtb_filter`。如果该阶段没有启用过滤器，则不会进行
+能量采样（仍按 geometry 启发式）。
+
+代价是每个 splice 的优化次数变为约 `torsion_samples` 倍；使用 xTB 时开销尤其大。
+
+
 ## auto_core.symmetric
 
 `auto_core.symmetric` 可覆盖 `assembly.symmetric`：

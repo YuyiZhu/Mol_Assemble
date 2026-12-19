@@ -389,9 +389,10 @@ class SymmetricJobSearch:
         return left_h if left_h == right_h else -1
 
     def _splice_pair(self, state: _SymState, fragment_id: str, attach: tuple[SiteSpec, SiteSpec]):
-        """完成左右两次 splice 与两侧 xTB 检查；返回 (结果, 本 job 统计) 或 (None, 统计)。
+        """完成左右两次 splice 与两侧 FF/xTB 检查；返回 (结果, 本 job 统计) 或 (None, 统计)。
 
-        该方法在 worker 线程中执行，不访问 Database；统计用局部 dict，回到主线程再汇总。
+        当 ``splice.sample_select=energy`` 且层过滤器启用时，每个 torsion 角度都构建
+        候选并进行 FF/xTB 优化，再按能量/位阻择优；否则沿用单角度启发式拼接。
         """
         local = {"splice_jobs": 0, "splice_ok": 0, "splice_fail": 0,
                  "xtb_opt": 0, "xtb_rejected": 0, "xtb_fail": 0,
@@ -400,57 +401,101 @@ class SymmetricJobSearch:
         mol = Chem.Mol(state.mol)
         fragment = self.library.get(fragment_id)
         fragment_mol = chem.load_molblock(fragment.molblock)
+        energy_select = (
+            str(self.config.splice.sample_select).lower() == "energy"
+            and (self.config.xtb_filter.enabled or self.config.ff_filter.enabled)
+        )
 
         local["splice_jobs"] += 1
-        splice_left = chem.splice_molecules(
-            mol,
-            chem.SiteRef(state.left_parent.atom_idx, state.left_parent.h_idx),
-            fragment_mol,
-            chem.SiteRef(attach[0].atom_idx, attach[0].h_idx),
-            self.config.splice,
-        )
-        if not splice_left.ok or splice_left.mol is None:
-            local["splice_fail"] += 1
-            return None, local
-        local["splice_ok"] += 1
-        mol_left = splice_left.mol
-        if self.config.xtb_filter.enabled:
-            optimized = _filter_one_side_xtb(mol_left, splice_left.junction, self.config, local)
-            if optimized is None:
+        if energy_select:
+            from . import sampling as sampling_mod
+
+            chosen = sampling_mod.sample_splices(
+                mol,
+                state.left_parent,
+                fragment_mol,
+                attach[0],
+                self.config.splice,
+                xtb_filter=self.config.xtb_filter,
+                ff_filter=self.config.ff_filter,
+                counters=local,
+            )
+            if chosen is None:
+                local["splice_fail"] += 1
                 return None, local
-            mol_left = optimized
-        elif self.config.ff_filter.enabled:
-            optimized = _filter_one_side_ff(mol_left, splice_left.junction, self.config, local)
-            if optimized is None:
+            splice_left = chosen.candidate.base
+            mol_left = chosen.candidate.mol
+            local["splice_ok"] += 1
+        else:
+            splice_left = chem.splice_molecules(
+                mol,
+                chem.SiteRef(state.left_parent.atom_idx, state.left_parent.h_idx),
+                fragment_mol,
+                chem.SiteRef(attach[0].atom_idx, attach[0].h_idx),
+                self.config.splice,
+            )
+            if not splice_left.ok or splice_left.mol is None:
+                local["splice_fail"] += 1
                 return None, local
-            mol_left = optimized
+            local["splice_ok"] += 1
+            mol_left = splice_left.mol
+            if self.config.xtb_filter.enabled:
+                optimized = _filter_one_side_xtb(mol_left, splice_left.junction, self.config, local)
+                if optimized is None:
+                    return None, local
+                mol_left = optimized
+            elif self.config.ff_filter.enabled:
+                optimized = _filter_one_side_ff(mol_left, splice_left.junction, self.config, local)
+                if optimized is None:
+                    return None, local
+                mol_left = optimized
 
         right_atom = int(splice_left.merged_to_final.get(state.right_parent.atom_idx, state.right_parent.atom_idx))
         right_h = int(splice_left.merged_to_final.get(state.right_parent.h_idx, state.right_parent.h_idx))
 
         local["splice_jobs"] += 1
-        splice_right = chem.splice_molecules(
-            mol_left,
-            chem.SiteRef(right_atom, right_h),
-            fragment_mol,
-            chem.SiteRef(attach[1].atom_idx, attach[1].h_idx),
-            self.config.splice,
-        )
-        if not splice_right.ok or splice_right.mol is None:
-            local["splice_fail"] += 1
-            return None, local
-        local["splice_ok"] += 1
-        mol_right = splice_right.mol
-        if self.config.xtb_filter.enabled:
-            optimized = _filter_one_side_xtb(mol_right, splice_right.junction, self.config, local)
-            if optimized is None:
+        if energy_select:
+            from . import sampling as sampling_mod
+
+            chosen = sampling_mod.sample_splices(
+                mol_left,
+                chem.SiteRef(right_atom, right_h),
+                fragment_mol,
+                attach[1],
+                self.config.splice,
+                xtb_filter=self.config.xtb_filter,
+                ff_filter=self.config.ff_filter,
+                counters=local,
+            )
+            if chosen is None:
+                local["splice_fail"] += 1
                 return None, local
-            mol_right = optimized
-        elif self.config.ff_filter.enabled:
-            optimized = _filter_one_side_ff(mol_right, splice_right.junction, self.config, local)
-            if optimized is None:
+            splice_right = chosen.candidate.base
+            mol_right = chosen.candidate.mol
+            local["splice_ok"] += 1
+        else:
+            splice_right = chem.splice_molecules(
+                mol_left,
+                chem.SiteRef(right_atom, right_h),
+                fragment_mol,
+                chem.SiteRef(attach[1].atom_idx, attach[1].h_idx),
+                self.config.splice,
+            )
+            if not splice_right.ok or splice_right.mol is None:
+                local["splice_fail"] += 1
                 return None, local
-            mol_right = optimized
+            local["splice_ok"] += 1
+            mol_right = splice_right.mol
+            if self.config.xtb_filter.enabled:
+                optimized = _filter_one_side_xtb(mol_right, splice_right.junction, self.config, local)
+                if optimized is None:
+                    return None, local
+                mol_right = optimized
+            elif self.config.ff_filter.enabled:
+                optimized = _filter_one_side_ff(mol_right, splice_right.junction, self.config, local)
+                if optimized is None:
+                    return None, local
+                mol_right = optimized
 
         sources_left = provenance.merge_atom_sources(state.sources, fragment_id, splice_left)
         sources_right = provenance.merge_atom_sources(sources_left, fragment_id, splice_right)
@@ -756,8 +801,28 @@ def run_symmetric_assembly(
             raise ValueError("symmetric 模式要求 layers >= 1")
 
         seed, core_spec = _prepare_core(config, library)
-        # 两片段 core 本身也是一次 splice；启用 xTB 时同样做一次几何优化与二面角检查。
-        if config.core_xtb_filter.enabled and seed.join_junction is not None:
+        # 两片段 core 本身也是一次 splice；启用 core 过滤器时做几何优化与二面角检查。
+        if (
+            (config.core_xtb_filter.enabled or config.core_ff_filter.enabled)
+            and seed.join_junction is not None
+            and str(config.splice.sample_select).lower() == "energy"
+        ):
+            from . import sampling as sampling_mod
+
+            selected = sampling_mod.sample_cores(
+                core_spec,
+                library,
+                config.splice,
+                xtb_filter=config.core_xtb_filter,
+                ff_filter=config.core_ff_filter,
+                counters=counters,
+            )
+            if selected is None:
+                raise ValueError(
+                    "两片段 core 的所有 torsion 采样均优化失败或二面角超阈值"
+                )
+            seed = selected.candidate.base
+        elif config.core_xtb_filter.enabled and seed.join_junction is not None:
             from . import prep as prep_mod
 
             core_cfg = PrepConfig(

@@ -400,6 +400,11 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 > **core 与层的过滤分工**：auto_core 模式下，`auto_core.xtb_filter` / `auto_core.ff_filter`
 > 只过滤 core join；`assembly.xtb_filter` / `assembly.ff_filter` 只过滤后续每层 splice。
 > 没有 `auto_core` 的显式 core 仍沿用 assembly 过滤器同时过滤 core 与层（兼容旧配置）。
+>
+> **扭转采样择优 `splice.sample_select`**：默认 `geometry`（原 `_best_torsion_angle` 位阻启发式）；
+> 设为 `energy` 时，对每个 `torsion_samples` 角度构建候选，分别做该阶段启用的 FF/xTB 优化，
+> 再按 `(最低能量, 最小 clash_count, 最大 min_contact_ratio, 最小角度)` 择优。
+> 能量比较仅在同一过滤方法内进行（MMFF/UFF 或 xTB）；核心用 auto_core 过滤器，层用 assembly 过滤器。
 
 顶层 `parallel_runs` 可让多个独立 run 同时执行。例如 `layers:[1,2]` + `auto_core` 产生
 多个 `(core, layers)` job 时，会由 `ProcessPoolExecutor(parallel_runs)` 并行跑；每个
@@ -425,7 +430,7 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 | `allow_terminal_monotopic` | `true` | 最外层是否允许单点片段 |
 | `growth_site_strategy` | `farthest` | `farthest` / `first` / `all` |
 | `assess` | 默认阈值 | 结构评估/评分参数 |
-| `splice` | 默认 | 拼接几何参数；含 `allow_unsaturated_2h_as_1h` |
+| `splice` | 默认 | 拼接几何参数；含 `allow_unsaturated_2h_as_1h`、`torsion_samples`、`sample_select`（`geometry` 默认 / `energy`） |
 | `xtb_filter` | 关闭 | 每层 splice 的 xTB 优化 + 二面角过滤（与 `ff_filter` 互斥）；`gfn:"ff"` 使用 GFN-FF |
 | `ff_filter` | 关闭 | 每层 splice 的 MMFF/UFF 优化 + 二面角过滤，`{"enabled":true,"ff":"MMFF","max_dihedral_deg":60,"max_iters":500}`；快于 xTB |
 

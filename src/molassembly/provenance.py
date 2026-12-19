@@ -106,6 +106,7 @@ def build_core(
     core: CoreSpec,
     library: FragmentLibrary,
     splice_config: SpliceConfig | None = None,
+    torsion_angle: float | None = None,
 ) -> CoreBuildResult:
     """构建组合核心：单片段，或两个片段先按指定 X–H 位点拼接。
 
@@ -149,6 +150,7 @@ def build_core(
                 mol_a, SiteRef(site_a.atom_idx, site_a.h_idx),
                 mol_b, SiteRef(site_b.atom_idx, site_b.h_idx),
                 join_cfg,
+                torsion_angle=torsion_angle,
             )
             if not splice.ok or splice.mol is None:
                 raise ValueError(f"核心两片段拼接失败：{splice.error}")

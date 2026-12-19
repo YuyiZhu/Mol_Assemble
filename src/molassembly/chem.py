@@ -645,6 +645,37 @@ def _best_torsion_angle(
     return (best[1], best[2], best[3])
 
 
+def contact_metrics(mol: Chem.Mol, *, threshold_scale: float = 0.8) -> tuple[int, float]:
+    """全分子非键接触指标：返回 (clash_count, min_contact_ratio)。
+
+    与 ``_best_torsion_angle`` 使用同一阈值：distance < threshold_scale * (vdW_i + vdW_j)
+    记为 clash；拓扑距离 <= 2 的原子对排除。
+    """
+    if mol is None or mol.GetNumConformers() == 0:
+        return 0, 1.0
+    conf = mol.GetConformer()
+    positions = np.asarray(conf.GetPositions(), dtype=np.float64)
+    atoms = list(mol.GetAtoms())
+    radii = np.array([vdw_radius(a.GetAtomicNum()) for a in atoms], dtype=np.float64)
+    n = len(atoms)
+    try:
+        topo = np.asarray(Chem.GetDistanceMatrix(mol), dtype=np.int32)
+    except Exception:  # pragma: no cover
+        return 0, 1.0
+    clash = 0
+    min_ratio = 1.0
+    for i in range(n):
+        for j in range(i + 1, n):
+            if topo[i, j] <= 2:
+                continue
+            ratio = float(np.linalg.norm(positions[i] - positions[j])) / (float(radii[i] + radii[j]) or 1.0)
+            if ratio < threshold_scale:
+                clash += 1
+            if ratio < min_ratio:
+                min_ratio = ratio
+    return clash, min_ratio
+
+
 # --------------------------------------------------------------------------- #
 # 拼接主函数
 # --------------------------------------------------------------------------- #
@@ -820,6 +851,7 @@ def splice_molecules(
     fragment_mol: Chem.Mol,
     fragment_site: SiteRef,
     config: SpliceConfig | None = None,
+    torsion_angle: float | None = None,
 ) -> SpliceResult:
     """按 X–H 位点把 ``fragment_mol`` 向量对齐拼接到 ``parent_mol`` 上。
 
@@ -862,9 +894,13 @@ def splice_molecules(
         T = target_xb - R @ xb
         transform_coords(fragment, R, T)
 
-        # 2) 绕新键轴二面角采样（降低初始位阻）
+        # 2) 绕新键轴二面角采样（降低初始位阻）；torsion_angle 用于外层多采样选择
         torsion_deg = 0.0
-        if int(cfg.torsion_samples) > 1:
+        if torsion_angle is not None:
+            angle = float(torsion_angle)
+            rotate_coords_about_axis(fragment, target_xb, unit_a, angle)
+            torsion_deg = math.degrees(angle)
+        elif int(cfg.torsion_samples) > 1:
             angle, _, _ = _best_torsion_angle(
                 parent, fragment, parent_site.atom_idx, fragment_site.atom_idx,
                 samples=int(cfg.torsion_samples),

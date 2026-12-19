@@ -42,8 +42,10 @@ class SpliceConfig:
     bond_type: int = 0                   # 0=按位点 H 数自动（1H+1H 单键/2H+2H 双键）；非 0 仅兼容校验
     allow_unsaturated_2h_as_1h: bool = True   # 允许 =CH2 按 1H 位点形成单键（默认开启）
     sanitize: bool = True
-    # 新键轴二面角采样数（0/1 = 不优化）；采样择优可显著降低拼接初始位阻
+    # 新键轴二面角采样数（0/1 = 不优化）；geometry=按位阻启发式选一个角度；
+    # energy=每个角度先优化，再按 (能量, clash_count, -min_contact_ratio, 角度) 择优
     torsion_samples: int = 24
+    sample_select: str = "geometry"
 
 
 # --------------------------------------------------------------------------- #

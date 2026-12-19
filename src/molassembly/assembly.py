@@ -186,15 +186,40 @@ def _worker_splice_chunk(task: dict) -> list[dict]:
         fragment_id = str(job["fragment_id"])
         used = int(job["used_open_index"])
         ps = open_sites[used]
+        xtb_cfg = _WORKER.get("xtb_filter") or {}
+        ff_cfg = _WORKER.get("ff_filter") or {}
+        use_sampling = (
+            str(getattr(splice_cfg, "sample_select", "geometry")).lower() == "energy"
+            and (bool(xtb_cfg.get("enabled")) or bool(ff_cfg.get("enabled")))
+        )
+        sampled_meta: dict[str, Any] = {}
         try:
             frag_mol = _get_fragment_mol(fragment_id)
-            splice = chem.splice_molecules(
-                parent_mol,
-                SiteRef(ps.atom_idx, ps.h_idx),
-                frag_mol,
-                SiteRef(int(job["attach_atom"]), int(job["attach_h"])),
-                splice_cfg,
-            )
+            if use_sampling:
+                from . import sampling as sampling_mod
+
+                chosen = sampling_mod.sample_splices(
+                    parent_mol,
+                    ps,
+                    frag_mol,
+                    SiteRef(int(job["attach_atom"]), int(job["attach_h"])),
+                    splice_cfg,
+                    xtb_filter=xtb_cfg,
+                    ff_filter=ff_cfg,
+                    counters={},
+                )
+                if chosen is None:
+                    raise ValueError("torsion energy sampling failed")
+                splice = chosen.candidate.base
+                sampled_meta = chosen.meta
+            else:
+                splice = chem.splice_molecules(
+                    parent_mol,
+                    SiteRef(ps.atom_idx, ps.h_idx),
+                    frag_mol,
+                    SiteRef(int(job["attach_atom"]), int(job["attach_h"])),
+                    splice_cfg,
+                )
         except Exception as exc:  # noqa: BLE001 - 单任务失败不拖垮整批
             out.append(
                 {
@@ -232,10 +257,11 @@ def _worker_splice_chunk(task: dict) -> list[dict]:
             base["error"] = splice.error
             out.append(base)
             continue
+        if sampled_meta:
+            base.update(sampled_meta)
 
         xtb_meta: dict[str, Any] = {}
-        xtb_cfg = _WORKER.get("xtb_filter") or {}
-        if xtb_cfg.get("enabled"):
+        if not use_sampling and xtb_cfg.get("enabled"):
             from . import prep as prep_mod
 
             opt_cfg = _WORKER.get("xtb_prep_config")
@@ -301,8 +327,7 @@ def _worker_splice_chunk(task: dict) -> list[dict]:
                 continue
 
         ff_meta: dict[str, Any] = {}
-        ff_cfg = _WORKER.get("ff_filter") or {}
-        if not xtb_cfg.get("enabled") and ff_cfg.get("enabled"):
+        if not use_sampling and not xtb_cfg.get("enabled") and ff_cfg.get("enabled"):
             from . import prep as prep_mod
 
             opt_cfg = _WORKER.get("ff_prep_config")
@@ -466,6 +491,7 @@ class _Runner:
                 "bond_type": config.splice.bond_type,
                 "sanitize": config.splice.sanitize,
                 "torsion_samples": config.splice.torsion_samples,
+                "sample_select": str(config.splice.sample_select),
                 "allow_unsaturated_2h_as_1h": bool(config.splice.allow_unsaturated_2h_as_1h),
             },
             "assess": _assess_config_to_dict(config),
@@ -911,7 +937,30 @@ def run_assembly(
 
         # 2.5) core join 过滤：auto_core.xtb_filter / auto_core.ff_filter 负责 core；
         # 无 auto_core 的显式 core 使用 assembly 过滤器（控制文件已写入 core_*）。
-        if config.core_xtb_filter.enabled and seed.join_junction is not None:
+        sample_core = None
+        if (
+            (config.core_xtb_filter.enabled or config.core_ff_filter.enabled)
+            and seed.join_junction is not None
+            and str(config.splice.sample_select).lower() == "energy"
+        ):
+            from . import sampling as sampling_mod
+
+            sample_core = sampling_mod.lock_open_sites(config.core, seed)
+            if sample_core is not None:
+                selected = sampling_mod.sample_cores(
+                    sample_core,
+                    library,
+                    config.splice,
+                    xtb_filter=config.core_xtb_filter,
+                    ff_filter=config.core_ff_filter,
+                    counters=stats,
+                )
+                if selected is None:
+                    raise ValueError(
+                        "两片段核心的所有 torsion 采样均优化失败或二面角超阈值"
+                    )
+                seed = selected.candidate.base
+        if config.core_xtb_filter.enabled and seed.join_junction is not None and sample_core is None:
             from . import prep as prep_mod
 
             core_xtb_cfg = PrepConfig(
@@ -945,7 +994,11 @@ def run_assembly(
             seed.n_atoms = int(props["n_atoms"])
             seed.n_heavy_atoms = int(props["n_heavy_atoms"])
 
-        elif config.core_ff_filter.enabled and seed.join_junction is not None:
+        elif (
+            config.core_ff_filter.enabled
+            and seed.join_junction is not None
+            and sample_core is None
+        ):
             from . import prep as prep_mod
 
             core_ff_cfg = PrepConfig(
