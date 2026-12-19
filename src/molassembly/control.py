@@ -225,6 +225,18 @@ class ControlFileRunner:
                 "open_sites": list(core.open_sites or []),
             }
         config = assembly_config_from_dict(assembly)
+        # auto_core.core_only 是首选写法：只优化/过滤 core join，不优化后续层。
+        auto = self.control.get("auto_core")
+        if isinstance(auto, dict) and "core_only" in auto:
+            core_only = bool(auto.get("core_only"))
+            if core_only and not (config.xtb_filter.enabled or config.ff_filter.enabled):
+                raise ControlFileError(
+                    "auto_core.core_only=true 需要先启用 assembly.ff_filter 或 assembly.xtb_filter"
+                )
+            if config.xtb_filter.enabled:
+                config.xtb_filter.core_only = core_only
+            if config.ff_filter.enabled:
+                config.ff_filter.core_only = core_only
         if self.control.get("run_id"):
             config.run_id = str(self.control["run_id"])
         return config
