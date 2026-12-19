@@ -383,6 +383,7 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
+| `symmetric` | 继承 `assembly.symmetric` | 加入 `auto_core` 时可覆盖 `assembly.symmetric`；自动对称 core 通常设为 true |
 | `types` | `["single","double"]` | 搜索单片段 core / 双片段 core |
 | `max_per_type` | `1` | 每种类型最多保留几个候选 core；`"all"` / `null` 表示不限制 |
 | `all_sites` | `false` | 为每个片段枚举**所有**对称 core 位点组合（单/双片段），不只是一对最佳位点；候选数会显著增加 |

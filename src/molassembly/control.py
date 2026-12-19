@@ -236,6 +236,8 @@ class ControlFileRunner:
         # 没有 auto_core 的显式 core 仍沿用旧行为（assembly 过滤器同时作用于 core）。
         auto = self.control.get("auto_core")
         if isinstance(auto, dict):
+            if "symmetric" in auto:
+                config.symmetric = bool(auto.get("symmetric"))
             config.core_xtb_filter = xtb_filter_config_from_dict(auto.get("xtb_filter"))
             config.core_ff_filter = ff_filter_config_from_dict(auto.get("ff_filter"))
         else:

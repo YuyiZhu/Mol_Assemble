@@ -14,7 +14,7 @@
 | `parallel_runs` | 同时跑几个独立组合 run（默认 1）；每个 run 有独立 run_id，共享 prod_db |
 | `fragments` | 从 frag_db 导入 prod_db 的片段 ID；`"all"` 全部 |
 | `ingest` | 可选：`method`（默认 ff）/`workers`/`smiles_col`/`name_col`/`id_col`/`xtb_bin`/`xtb_gfn`（"ff"=GFN-FF）/`require_xtb`/`allow_unsaturated_2h_as_1h` 等 |
-| `auto_core` | 自动对称 core：`types` / `max_per_type` / `all_sites` / `pick_mode` / `pick_seed` / `join_bond_type`（2=只用双键位点）/`double_bond_only` / `dedupe_cores`（默认 true）/`xtb_filter` / `ff_filter`（仅 core join） |
+| `auto_core` | 自动对称 core：`symmetric` / `types` / `max_per_type` / `all_sites` / `pick_mode` / `pick_seed` / `join_bond_type`（2=只用双键位点）/`double_bond_only` / `dedupe_cores`（默认 true）/`xtb_filter` / `ff_filter`（仅 core join） |
 | `assembly` | 组合参数（core/layers/fragment_ids/symmetric/n_workers/max_products/xtb_filter/ff_filter 等；`layers` 可写 `[1,2]`，对称模式会并行候选 job；过滤器作用于层 splice） |
 | `output` | 可选；组合阶段建议不写，只存 DB |
 
@@ -193,3 +193,18 @@ auto_core 的某个两片段 core 在构建/MMFF/xTB 过滤阶段失败时，控
 
 core 过滤器失败时按 core 级处理：跳过该 core，继续其他 core。
 单片段 core 没有 join，auto_core 的 core 过滤器不会执行。
+
+## auto_core.symmetric
+
+`auto_core.symmetric` 可覆盖 `assembly.symmetric`：
+
+```json
+"auto_core": {
+  "symmetric": true,
+  "types": ["double"],
+  "max_per_type": "all",
+  "all_sites": true
+}
+```
+
+不写时继承 `assembly.symmetric`。自动 core 本身按对称位点选择；通常设置为 `true`。
