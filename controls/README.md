@@ -15,7 +15,7 @@
 | `fragments` | 从 frag_db 导入 prod_db 的片段 ID；`"all"` 全部 |
 | `ingest` | 可选：`method`（默认 ff）/`workers`/`smiles_col`/`name_col`/`id_col`/`xtb_bin`/`xtb_gfn`（"ff"=GFN-FF）/`require_xtb`/`allow_unsaturated_2h_as_1h` 等 |
 | `auto_core` | 自动对称 core：`symmetric` / `types` / `max_per_type` / `all_sites` / `pick_mode` / `pick_seed` / `join_bond_type`（2=只用双键位点）/`double_bond_only` / `dedupe_cores`（默认 true）/`xtb_filter` / `ff_filter`（仅 core join） |
-| `assembly` | 组合参数（core/layers/fragment_ids/symmetric/n_workers/max_products/xtb_filter/ff_filter 等；`layers` 可写 `[1,2]`，对称模式会并行候选 job；过滤器作用于层 splice） |
+| `assembly` | 组合参数（core/layers/fragment_ids/symmetric/verify_3d_c2/c2_3d_tolerance/n_workers/max_products/xtb_filter/ff_filter 等；`layers` 可写 `[1,2]`，对称模式会并行候选 job；过滤器作用于层 splice） |
 | `output` | 可选；组合阶段建议不写，只存 DB |
 
 所有路径相对于运行命令的当前目录（通常是项目根目录）。
@@ -230,3 +230,21 @@ core 使用 `auto_core.ff_filter` / `auto_core.xtb_filter`；每层使用
 ```
 
 不写时继承 `assembly.symmetric`。自动 core 本身按对称位点选择；通常设置为 `true`。
+
+## 对称性检查（symmetric）
+
+对称模式下每层会执行：
+
+1. 将 `(attach, growth)` 作为**有序位点对**判断左右片段拷贝是否处于同一片段自同构轨道；
+2. 左右臂拼接/优化后检查整个分子图能否交换两臂，失败记 `symmetry_rejected`；
+3. 可选 `verify_3d_c2: true`：额外用 Kabsch 检查近似 180° 三维 C2 旋转，阈值 `c2_3d_tolerance`（Å），失败记 `symmetry_3d_rejected`。
+
+```json
+"assembly": {
+  "symmetric": true,
+  "verify_3d_c2": false,
+  "c2_3d_tolerance": 0.5
+}
+```
+
+三维 C2 默认关闭：图对称只保证连接关系，不保证优化后的空间坐标严格满足 C2；打开后通常会过滤掉较多候选。

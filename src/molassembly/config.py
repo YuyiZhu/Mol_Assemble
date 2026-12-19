@@ -173,6 +173,8 @@ class AssemblyConfig:
     max_states_per_layer: int | None = None  # 每层中间态上限（防爆炸）
     dedupe_against_db: bool = True       # 最终产物与 DB 已有分子去重
     symmetric: bool = False               # 对称组合模式：core 对称位点 + 两臂相同 fragment/对称位点
+    verify_3d_c2: bool = False            # 额外验证近似三维 C2 空间旋转对称（graph 对称通过后）
+    c2_3d_tolerance: float = 0.5          # 三维 C2 检查的 RMSD 阈值（Å）
     assess_intermediates: bool = False   # 是否评估中间态（默认只评估最终产物）
     store_rejected: bool = False         # 是否把 reject 产物也写入 DB
     store_intermediates: bool = True     # 必须为 True（回放/追溯依赖中间态入库）
@@ -309,7 +311,7 @@ def assembly_config_from_dict(data: dict[str, Any]) -> AssemblyConfig:
               "growth_site_strategy", "max_products",
               "max_states_per_layer", "dedupe_against_db", "assess_intermediates", "symmetric",
               "store_rejected", "store_intermediates", "n_workers", "chunk_size",
-              "run_id", "fragment_ids"):
+              "run_id", "fragment_ids", "verify_3d_c2", "c2_3d_tolerance"):
         if k in data:
             setattr(cfg, k, data[k])
     cfg.core = core_spec_from_dict(data.get("core"))

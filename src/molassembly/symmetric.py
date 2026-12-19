@@ -15,6 +15,8 @@
   节点写入仍由主线程串行完成；`verify_provenance` 可回放。
 * 支持 xtb_filter：每层左侧 splice 后做一次 xTB+二面角检查，右侧 splice 后再做
   一次；任一侧失败/超阈值只淘汰当前候选片段 job。
+* 对称性：有序 (attach, growth) 位点对轨道检查 + 每层整图交换两臂检查；
+  verify_3d_c2 可额外检查 180° 空间旋转（Kabsch/RMSD）。
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ import random
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Sequence
 
 import numpy as np
@@ -192,6 +194,127 @@ def _arm_pairs(
     return pairs
 
 
+def _labeled_site_pair_key(
+    mol: Chem.Mol,
+    attach_atom: int,
+    growth_atom: int,
+) -> str:
+    """返回 (attach 位点, growth 位点) 在片段自同构下的有序对轨道签名。
+
+    仅比较 attach 与 growth 各自的 symmetry_rank 不够：以苯环为例，固定一个
+    attach 位点后，growth 位点仍可能是邻/间/对位，三者对应不同产物。这里用
+    同位素标记两个位点后做 canonical SMILES 比较，确认左右两份片段拷贝的
+    (attach, growth) 有序对属于同一自同构轨道。
+    """
+    m = Chem.Mol(mol)
+    a = int(attach_atom)
+    b = int(growth_atom)
+    m.GetAtomWithIdx(a).SetIsotope(100)
+    if b != a:
+        m.GetAtomWithIdx(b).SetIsotope(200)
+    return Chem.MolToSmiles(m, isomericSmiles=True, canonical=True)
+
+
+def _labeled_arm_smiles(
+    mol: Chem.Mol,
+    left_atoms: set[int],
+    right_atoms: set[int],
+    *,
+    swap_labels: bool,
+) -> str:
+    m = Chem.Mol(mol)
+    left_iso, right_iso = (200, 100) if swap_labels else (100, 200)
+    for idx in left_atoms:
+        if 0 <= int(idx) < m.GetNumAtoms():
+            m.GetAtomWithIdx(int(idx)).SetIsotope(left_iso)
+    for idx in right_atoms:
+        if 0 <= int(idx) < m.GetNumAtoms():
+            m.GetAtomWithIdx(int(idx)).SetIsotope(right_iso)
+    return Chem.MolToSmiles(m, isomericSmiles=True, canonical=True)
+
+
+def _arms_graph_symmetric(
+    mol: Chem.Mol,
+    left_atoms: set[int],
+    right_atoms: set[int],
+) -> bool:
+    """检查整个分子图是否存在交换左右两臂的图自同构。
+
+    给左右臂原子分别打上不同同位素标记，再比较“原标记”和“交换标记”的
+    canonical SMILES；core 不打标记，可参与自同构。
+    """
+    if not left_atoms or not right_atoms:
+        return False
+    return _labeled_arm_smiles(mol, left_atoms, right_atoms, swap_labels=False) == _labeled_arm_smiles(
+        mol, left_atoms, right_atoms, swap_labels=True
+    )
+
+
+def _arm_swap_matches(mol: Chem.Mol, left_atoms: set[int], right_atoms: set[int], max_matches: int = 8) -> list[tuple[int, ...]]:
+    """返回交换左右臂标记后的图同构映射（query atom -> target atom）。"""
+    target = Chem.Mol(mol)
+    query = Chem.Mol(mol)
+    for idx in left_atoms:
+        if 0 <= int(idx) < target.GetNumAtoms():
+            target.GetAtomWithIdx(int(idx)).SetIsotope(100)
+            query.GetAtomWithIdx(int(idx)).SetIsotope(200)
+    for idx in right_atoms:
+        if 0 <= int(idx) < target.GetNumAtoms():
+            target.GetAtomWithIdx(int(idx)).SetIsotope(200)
+            query.GetAtomWithIdx(int(idx)).SetIsotope(100)
+    try:
+        return list(target.GetSubstructMatches(query, uniquify=False, useChirality=False, maxMatches=max_matches))
+    except Exception:
+        return []
+
+
+def _kabsch_rmsd(p: np.ndarray, q: np.ndarray) -> tuple[float, float]:
+    """Kabsch 对齐，返回 (RMSD, 旋转角弧度)；det(R)=+1（手性旋转）。"""
+    pc = p - p.mean(axis=0)
+    qc = q - q.mean(axis=0)
+    h = pc.T @ qc
+    u, _, vt = np.linalg.svd(h)
+    d = float(np.sign(np.linalg.det(vt.T @ u.T)) or 1.0)
+    r = vt.T @ np.diag([1.0, 1.0, d]) @ u.T
+    rotated = pc @ r.T
+    rmsd = float(np.sqrt(np.mean(np.sum((rotated - qc) ** 2, axis=1))))
+    cos_angle = float(np.clip((np.trace(r) - 1.0) / 2.0, -1.0, 1.0))
+    return rmsd, float(np.arccos(cos_angle))
+
+
+def _arms_3d_c2(
+    mol: Chem.Mol,
+    left_atoms: set[int],
+    right_atoms: set[int],
+    tolerance: float,
+) -> bool:
+    """近似三维 C2：图交换映射下存在 180° 手性旋转，RMSD <= tolerance（Å）。"""
+    matches = _arm_swap_matches(mol, left_atoms, right_atoms)
+    if not matches:
+        return False
+    coords = np.asarray(mol.GetConformer().GetPositions(), dtype=np.float64)
+    n = len(coords)
+    for mapping in matches:
+        if len(mapping) != n:
+            continue
+        perm = np.asarray(mapping, dtype=np.int64)
+        if len(set(int(x) for x in perm)) != n:
+            continue
+        rmsd, angle = _kabsch_rmsd(coords, coords[perm])
+        if rmsd <= float(tolerance) and abs(angle - np.pi) <= np.deg2rad(15.0):
+            return True
+    return False
+
+
+def _map_atom_set(atoms: set[int], mapping: dict[int, int]) -> set[int]:
+    return {int(mapping[i]) for i in atoms if i in mapping}
+
+
+def _new_fragment_atoms(splice) -> set[int]:
+    old = {int(splice.num_parent_atoms) + i for i in range(int(splice.num_fragment_atoms))}
+    return _map_atom_set(old, splice.merged_to_final)
+
+
 def _site_h_count(mol: Chem.Mol, site: OpenSite) -> int:
     atom = mol.GetAtomWithIdx(int(site.atom_idx))
     return sum(1 for nb in atom.GetNeighbors() if nb.GetAtomicNum() == 1)
@@ -330,6 +453,8 @@ class _SymState:
     right_parent: OpenSite
     chain_parent: int
     depth: int
+    left_atoms: set[int] = field(default_factory=set)
+    right_atoms: set[int] = field(default_factory=set)
 
 
 class SymmetricJobSearch:
@@ -368,6 +493,7 @@ class SymmetricJobSearch:
         requested = int(config.n_workers or 0)
         self.workers = max(1, requested or min(8, os.cpu_count() or 1))
         self._executor = ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="sym-xtb")
+        self._pair_orbit_cache: dict[tuple[str, int, int], str] = {}
 
     def run(self) -> None:
         state = _SymState(
@@ -377,6 +503,8 @@ class SymmetricJobSearch:
             right_parent=self.seed.open_sites[1],
             chain_parent=self.core_id,
             depth=0,
+            left_atoms=set(),
+            right_atoms=set(),
         )
         try:
             self._grow(state, 1)
@@ -497,6 +625,20 @@ class SymmetricJobSearch:
                     return None, local
                 mol_right = optimized
 
+        # 追踪左右臂原子集合（经两次 splice 映射），用于整图 C2 对称检查。
+        left_old = _map_atom_set(
+            _map_atom_set(state.left_atoms, splice_left.merged_to_final),
+            splice_right.merged_to_final,
+        )
+        right_old = _map_atom_set(
+            _map_atom_set(state.right_atoms, splice_left.merged_to_final),
+            splice_right.merged_to_final,
+        )
+        left_new = _map_atom_set(_new_fragment_atoms(splice_left), splice_right.merged_to_final)
+        right_new = _new_fragment_atoms(splice_right)
+        left_atoms = left_old | left_new
+        right_atoms = right_old | right_new
+
         sources_left = provenance.merge_atom_sources(state.sources, fragment_id, splice_left)
         sources_right = provenance.merge_atom_sources(sources_left, fragment_id, splice_right)
         return {
@@ -507,6 +649,8 @@ class SymmetricJobSearch:
             "mol_right": mol_right,
             "sources_left": sources_left,
             "sources_right": sources_right,
+            "left_atoms": left_atoms,
+            "right_atoms": right_atoms,
         }, local
 
     def _merge_counts(self, local: dict) -> None:
@@ -589,6 +733,31 @@ class SymmetricJobSearch:
             self.counters["inserted"]["arm"] += 1
         return int(pid) if pid is not None else None
 
+    def _pair_equivalent(
+        self,
+        fragment,
+        left_attach: SiteSpec,
+        left_growth: SiteSpec,
+        right_attach: SiteSpec,
+        right_growth: SiteSpec,
+    ) -> bool:
+        """左右拷贝的 (attach, growth) 有序对是否处于同一片段自同构轨道。"""
+        def key(attach: SiteSpec, growth: SiteSpec) -> str:
+            cache_key = (
+                str(fragment.fragment_id),
+                int(attach.atom_idx),
+                int(growth.atom_idx),
+            )
+            cached = self._pair_orbit_cache.get(cache_key)
+            if cached is not None:
+                return cached
+            frag_mol = chem.load_molblock(fragment.molblock)
+            value = _labeled_site_pair_key(frag_mol, attach.atom_idx, growth.atom_idx)
+            self._pair_orbit_cache[cache_key] = value
+            return value
+
+        return key(left_attach, left_growth) == key(right_attach, right_growth)
+
     def _grow(self, state: _SymState, depth: int) -> None:
         if self._stop or depth > self.layers:
             return
@@ -607,6 +776,12 @@ class SymmetricJobSearch:
                     if growth[0].atom_idx == attach[0].atom_idx:
                         continue
                     if growth[1].atom_idx == attach[1].atom_idx:
+                        continue
+                    # 仅分别等价不够：还必须保持 (attach, growth) 相对关系等价
+                    # （苯环的邻/间/对位属于不同轨道）。
+                    if not self._pair_equivalent(
+                        fragment, attach[0], growth[0], attach[1], growth[1]
+                    ):
                         continue
                     tasks.append(("inner", fragment_id, attach, growth))
         if not tasks:
@@ -629,6 +804,19 @@ class SymmetricJobSearch:
                 self._try_inner(state, pair, growth, fragment_id, depth)
 
     def _try_inner(self, state: _SymState, pair: dict, growth, fragment_id: str, depth: int) -> None:
+        if not _arms_graph_symmetric(
+            pair["mol_right"], pair["left_atoms"], pair["right_atoms"]
+        ):
+            self.counters["symmetry_rejected"] = int(self.counters.get("symmetry_rejected", 0)) + 1
+            return
+        if self.config.verify_3d_c2 and not _arms_3d_c2(
+            pair["mol_right"],
+            pair["left_atoms"],
+            pair["right_atoms"],
+            float(self.config.c2_3d_tolerance),
+        ):
+            self.counters["symmetry_3d_rejected"] = int(self.counters.get("symmetry_3d_rejected", 0)) + 1
+            return
         # _next_parents 的 attach 参数仅保留接口兼容，实际不参与计算
         parents = self._next_parents(growth, pair)
         if parents is None:
@@ -648,12 +836,27 @@ class SymmetricJobSearch:
             right_parent=next_right,
             chain_parent=right_id,
             depth=depth,
+            left_atoms=set(pair["left_atoms"]),
+            right_atoms=set(pair["right_atoms"]),
         )
         if self.progress and self.counters["inserted"]["arm"] % 50 == 0:
             self.progress({"event": "symmetric_job", "depth": depth, "arms": self.counters["inserted"]["arm"]})
         self._grow(child, depth + 1)
 
     def _try_terminal(self, state: _SymState, pair: dict, fragment_id: str) -> None:
+        if not _arms_graph_symmetric(
+            pair["mol_right"], pair["left_atoms"], pair["right_atoms"]
+        ):
+            self.counters["symmetry_rejected"] = int(self.counters.get("symmetry_rejected", 0)) + 1
+            return
+        if self.config.verify_3d_c2 and not _arms_3d_c2(
+            pair["mol_right"],
+            pair["left_atoms"],
+            pair["right_atoms"],
+            float(self.config.c2_3d_tolerance),
+        ):
+            self.counters["symmetry_3d_rejected"] = int(self.counters.get("symmetry_3d_rejected", 0)) + 1
+            return
         left_id = self._insert_left(state, pair, self.layers)
         if left_id is None:
             return
@@ -751,6 +954,8 @@ def run_symmetric_assembly(
         "ff_opt": 0,
         "ff_rejected": 0,
         "ff_fail": 0,
+        "symmetry_rejected": 0,
+        "symmetry_3d_rejected": 0,
         "inserted": {"core": 0, "arm": 0, "product": 0},
         "duplicates": {"core": 0, "arm": 0, "product": 0},
         "truncated": False,
@@ -772,6 +977,8 @@ def run_symmetric_assembly(
         "ff_opt": 0,
         "ff_rejected": 0,
         "ff_fail": 0,
+        "symmetry_rejected": 0,
+        "symmetry_3d_rejected": 0,
         "inserted": {"core": 0, "arm": 0, "product": 0},
         "duplicates": {"core": 0, "arm": 0, "product": 0},
         "final_ids": [],

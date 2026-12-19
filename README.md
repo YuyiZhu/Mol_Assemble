@@ -416,7 +416,9 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `layers` | `2` | 每个臂延伸层数；控制文件可写 `[1, 2]`，表示分别跑 1 层和 2 层（每项单独 run） |
-| `symmetric` | `false` | 开启 C2 对称组合 |
+| `symmetric` | `false` | 开启 C2 对称组合；每层检查 (attach, growth) 有序位点对等价，并验证整图可交换两臂 |
+| `verify_3d_c2` | `false` | 图对称通过后额外验证近似三维 C2 空间旋转（Kabsch + 180°），默认关闭 |
+| `c2_3d_tolerance` | `0.5` | 三维 C2 检查的 RMSD 阈值（Å） |
 | `fragment_ids` | `null` | 参与组合的片段；null=全部 |
 | `core` | — | 显式 core（`units`/`joins`/`join_bond_type`/`open_sites`） |
 | `n_workers` | `0` | 普通模式进程池大小；对称模式用它并行候选 job（线程池 + xTB 子进程）；0=自动 |
@@ -440,6 +442,13 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 > 尝试其他片段；统计写入 `stats.xtb_opt / xtb_rejected / xtb_fail`。
 > 两片段 core join 的优化/检查由 `auto_core.xtb_filter` / `auto_core.ff_filter` 控制；
 > 每层左右 splice 的过滤由 `assembly.xtb_filter` / `assembly.ff_filter` 控制。
+### 对称性检查
+
+对称模式下不只分别比较左右位点，还检查相对关系：
+
+1. **有序位点对等价**：每层把左右片段的 `(attach, growth)` 作为有序对计算片段自同构轨道（同位素标记后的 canonical SMILES）；苯环固定 attach 后，growth 的邻/间/对位属于不同轨道。
+2. **整图交换两臂**：每层左右臂拼接（及 FF/xTB 优化）完成后，对左右臂原子打标并比较 canonical SMILES，确认整个分子图存在交换两臂的图自同构；不通过则丢弃当前 job（`symmetry_rejected`）。
+3. **可选三维 C2**：`verify_3d_c2=true` 时在图同构基础上查找交换左右臂的原子映射，用 Kabsch 检查 180° 手性旋转和 RMSD；不通过丢弃（`symmetry_3d_rejected`）。默认关闭，因为独立拼接/优化的几何未必精确满足三维 C2。
 > 对称模式的候选片段 job 会按 `n_workers` 用线程池并行（xTB 外部进程可并行），SQLite 写入仍由主线程串行；`assess_intermediates` 仍暂不作用于对称中间态。
 > **CPU 利用提示**：`ff_filter`/MMFF 是 Python 线程内的 CPU 计算，受 GIL 限制，单个 run 通常只占约 1 个 CPU 核；
 > 要利用多核，可设顶层 `parallel_runs` 同时跑多个 run（推荐给每个 run 设 `n_workers:1`），

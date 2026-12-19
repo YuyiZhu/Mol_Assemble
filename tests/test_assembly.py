@@ -529,8 +529,6 @@ def test_xtb_per_splice_filter_accept_and_reject(small_lib, tmp_path):
 
 
 def test_xtb_filter_requires_available_binary(small_lib, tmp_path):
-    import pytest
-
     db = Database(tmp_path / "xtb_missing.db")
     try:
         cfg = _cfg(small_lib, layers=1, workers=1)
@@ -659,3 +657,38 @@ def test_symmetric_xtb_job_level_filter_accept_and_reject(small_lib, tmp_path, m
     assert rejected.stats["xtb_rejected"] > 0
     assert rejected.stats["final_products"] == 0
     assert not products
+
+
+def test_symmetric_ordered_site_pair_orbit_benzene():
+    """固定 attach 后，growth 的邻/间/对位属于不同有序位点对轨道。"""
+    from rdkit import Chem
+
+    from molassembly.symmetric import _labeled_site_pair_key
+
+    mol = Chem.AddHs(Chem.MolFromSmiles("c1ccccc1"))
+    ortho = _labeled_site_pair_key(mol, 0, 1)
+    meta = _labeled_site_pair_key(mol, 0, 2)
+    para = _labeled_site_pair_key(mol, 0, 3)
+    assert len({ortho, meta, para}) == 3
+    # 交换左右臂位点仍是同一轨道
+    assert ortho == _labeled_site_pair_key(mol, 1, 0)
+
+
+def test_symmetric_arm_swap_graph_and_3d_c2():
+    """乙烷两个甲基互换：图检查与三维近似 C2 都应通过。"""
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+
+    from molassembly.symmetric import _arms_3d_c2, _arms_graph_symmetric
+
+    mol = Chem.AddHs(Chem.MolFromSmiles("CC"))
+    AllChem.EmbedMolecule(mol, randomSeed=42)
+    AllChem.MMFFOptimizeMolecule(mol)
+    left = {0} | {
+        n.GetIdx() for n in mol.GetAtomWithIdx(0).GetNeighbors() if n.GetAtomicNum() == 1
+    }
+    right = {1} | {
+        n.GetIdx() for n in mol.GetAtomWithIdx(1).GetNeighbors() if n.GetAtomicNum() == 1
+    }
+    assert _arms_graph_symmetric(mol, left, right)
+    assert _arms_3d_c2(mol, left, right, 0.5)
