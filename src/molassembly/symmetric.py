@@ -414,12 +414,12 @@ class SymmetricJobSearch:
             return None, local
         local["splice_ok"] += 1
         mol_left = splice_left.mol
-        if self.config.xtb_filter.enabled and not self.config.xtb_filter.core_only:
+        if self.config.xtb_filter.enabled:
             optimized = _filter_one_side_xtb(mol_left, splice_left.junction, self.config, local)
             if optimized is None:
                 return None, local
             mol_left = optimized
-        elif self.config.ff_filter.enabled and not self.config.ff_filter.core_only:
+        elif self.config.ff_filter.enabled:
             optimized = _filter_one_side_ff(mol_left, splice_left.junction, self.config, local)
             if optimized is None:
                 return None, local
@@ -441,12 +441,12 @@ class SymmetricJobSearch:
             return None, local
         local["splice_ok"] += 1
         mol_right = splice_right.mol
-        if self.config.xtb_filter.enabled and not self.config.xtb_filter.core_only:
+        if self.config.xtb_filter.enabled:
             optimized = _filter_one_side_xtb(mol_right, splice_right.junction, self.config, local)
             if optimized is None:
                 return None, local
             mol_right = optimized
-        elif self.config.ff_filter.enabled and not self.config.ff_filter.core_only:
+        elif self.config.ff_filter.enabled:
             optimized = _filter_one_side_ff(mol_right, splice_right.junction, self.config, local)
             if optimized is None:
                 return None, local
@@ -736,13 +736,19 @@ def run_symmetric_assembly(
     try:
         if config.xtb_filter.enabled and config.ff_filter.enabled:
             raise ValueError("xtb_filter 与 ff_filter 不能同时启用，请只选择一种每层过滤方式")
-        if config.xtb_filter.enabled:
+        if config.core_xtb_filter.enabled and config.core_ff_filter.enabled:
+            raise ValueError("auto_core 的 xtb_filter 与 ff_filter 不能同时启用")
+        if (config.xtb_filter.enabled or config.core_xtb_filter.enabled):
             from . import prep as prep_mod
 
-            if not prep_mod.xtb_available(config.xtb_filter.xtb_bin):
+            xtb_bin = (
+                config.core_xtb_filter.xtb_bin
+                if config.core_xtb_filter.enabled else config.xtb_filter.xtb_bin
+            )
+            if not prep_mod.xtb_available(xtb_bin):
                 raise ValueError(
                     "xtb_filter 已启用，但 xTB 不可用："
-                    f"{config.xtb_filter.xtb_bin!r}（请安装 xTB 或关闭 xtb_filter）"
+                    f"{xtb_bin!r}（请安装 xTB 或关闭 xtb_filter）"
                 )
         if not library:
             raise ValueError("片段库为空")
@@ -751,14 +757,14 @@ def run_symmetric_assembly(
 
         seed, core_spec = _prepare_core(config, library)
         # 两片段 core 本身也是一次 splice；启用 xTB 时同样做一次几何优化与二面角检查。
-        if config.xtb_filter.enabled and seed.join_junction is not None:
+        if config.core_xtb_filter.enabled and seed.join_junction is not None:
             from . import prep as prep_mod
 
             core_cfg = PrepConfig(
                 method="xtb",
-                xtb_bin=str(config.xtb_filter.xtb_bin),
-                xtb_gfn=str(config.xtb_filter.gfn),
-                xtb_timeout_sec=float(config.xtb_filter.timeout_sec),
+                xtb_bin=str(config.core_xtb_filter.xtb_bin),
+                xtb_gfn=str(config.core_xtb_filter.gfn),
+                xtb_timeout_sec=float(config.core_xtb_filter.timeout_sec),
                 require_xtb=True,
             )
             opt_mol, _, _, xtb_error = prep_mod.optimize_with_xtb(seed.mol, core_cfg)
@@ -767,11 +773,11 @@ def run_symmetric_assembly(
             angle, definition = chem.junction_dihedral(
                 opt_mol, int(seed.join_junction.parent_atom), int(seed.join_junction.fragment_atom)
             )
-            if angle is not None and angle > float(config.xtb_filter.max_dihedral_deg):
+            if angle is not None and angle > float(config.core_xtb_filter.max_dihedral_deg):
                 counters["xtb_rejected"] += 1
                 raise ValueError(
                     "两片段 core 连接位点二面角超阈值："
-                    f"{angle:.2f} > {config.xtb_filter.max_dihedral_deg:g} ({definition})"
+                    f"{angle:.2f} > {config.core_xtb_filter.max_dihedral_deg:g} ({definition})"
                 )
             counters["xtb_opt"] += 1
             props = chem.mol_properties(opt_mol)
@@ -784,13 +790,13 @@ def run_symmetric_assembly(
             seed.exact_mass = float(props["exact_mass"])
             seed.n_atoms = int(props["n_atoms"])
             seed.n_heavy_atoms = int(props["n_heavy_atoms"])
-        elif config.ff_filter.enabled and seed.join_junction is not None:
+        elif config.core_ff_filter.enabled and seed.join_junction is not None:
             from . import prep as prep_mod
 
             core_ff = PrepConfig(
                 method="ff",
-                ff=str(config.ff_filter.ff),
-                ff_max_iters=int(config.ff_filter.max_iters),
+                ff=str(config.core_ff_filter.ff),
+                ff_max_iters=int(config.core_ff_filter.max_iters),
             )
             ff_ok, ff_name, ff_energy, ff_error = prep_mod.optimize_with_ff(seed.mol, core_ff)
             if not ff_ok:
@@ -798,11 +804,11 @@ def run_symmetric_assembly(
             angle, definition = chem.junction_dihedral(
                 seed.mol, int(seed.join_junction.parent_atom), int(seed.join_junction.fragment_atom)
             )
-            if angle is not None and angle > float(config.ff_filter.max_dihedral_deg):
+            if angle is not None and angle > float(config.core_ff_filter.max_dihedral_deg):
                 counters["ff_rejected"] += 1
                 raise ValueError(
                     "两片段 core 力场二面角超阈值："
-                    f"{angle:.2f} > {config.ff_filter.max_dihedral_deg:g} ({definition})"
+                    f"{angle:.2f} > {config.core_ff_filter.max_dihedral_deg:g} ({definition})"
                 )
             counters["ff_opt"] += 1
             props = chem.mol_properties(seed.mol)

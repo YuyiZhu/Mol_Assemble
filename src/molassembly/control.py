@@ -13,12 +13,19 @@ import json
 import time
 import uuid
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import provenance
 from .assembly import AssemblyRunResult, run_assembly
-from .config import AssemblyConfig, IngestConfig, PrepConfig, assembly_config_from_dict
+from .config import (
+    AssemblyConfig,
+    IngestConfig,
+    PrepConfig,
+    assembly_config_from_dict,
+    ff_filter_config_from_dict,
+    xtb_filter_config_from_dict,
+)
 from .db import Database
 from .export import ProductExporter
 from .fragments import FragmentLibrary
@@ -225,18 +232,15 @@ class ControlFileRunner:
                 "open_sites": list(core.open_sites or []),
             }
         config = assembly_config_from_dict(assembly)
-        # auto_core.core_only 是首选写法：只优化/过滤 core join，不优化后续层。
+        # auto_core 自己的过滤器只作用于 core join；assembly 的过滤器只作用于后续层。
+        # 没有 auto_core 的显式 core 仍沿用旧行为（assembly 过滤器同时作用于 core）。
         auto = self.control.get("auto_core")
-        if isinstance(auto, dict) and "core_only" in auto:
-            core_only = bool(auto.get("core_only"))
-            if core_only and not (config.xtb_filter.enabled or config.ff_filter.enabled):
-                raise ControlFileError(
-                    "auto_core.core_only=true 需要先启用 assembly.ff_filter 或 assembly.xtb_filter"
-                )
-            if config.xtb_filter.enabled:
-                config.xtb_filter.core_only = core_only
-            if config.ff_filter.enabled:
-                config.ff_filter.core_only = core_only
+        if isinstance(auto, dict):
+            config.core_xtb_filter = xtb_filter_config_from_dict(auto.get("xtb_filter"))
+            config.core_ff_filter = ff_filter_config_from_dict(auto.get("ff_filter"))
+        else:
+            config.core_xtb_filter = replace(config.xtb_filter)
+            config.core_ff_filter = replace(config.ff_filter)
         if self.control.get("run_id"):
             config.run_id = str(self.control["run_id"])
         return config

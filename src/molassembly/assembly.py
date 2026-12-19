@@ -470,7 +470,7 @@ class _Runner:
             },
             "assess": _assess_config_to_dict(config),
             "xtb_filter": {
-                "enabled": bool(config.xtb_filter.enabled and not config.xtb_filter.core_only),
+                "enabled": bool(config.xtb_filter.enabled),
                 "xtb_bin": str(config.xtb_filter.xtb_bin),
                 "gfn": str(config.xtb_filter.gfn),
                 "max_dihedral_deg": float(config.xtb_filter.max_dihedral_deg),
@@ -478,7 +478,7 @@ class _Runner:
                 "require_xtb": bool(config.xtb_filter.require_xtb),
             },
             "ff_filter": {
-                "enabled": bool(config.ff_filter.enabled and not config.ff_filter.core_only),
+                "enabled": bool(config.ff_filter.enabled),
                 "ff": str(config.ff_filter.ff),
                 "max_dihedral_deg": float(config.ff_filter.max_dihedral_deg),
                 "max_iters": int(config.ff_filter.max_iters),
@@ -880,10 +880,16 @@ def run_assembly(
             )
         if config.xtb_filter.enabled and config.ff_filter.enabled:
             raise ValueError("xtb_filter 与 ff_filter 不能同时启用，请只选择一种每层过滤方式")
-        if config.xtb_filter.enabled:
+        if config.core_xtb_filter.enabled and config.core_ff_filter.enabled:
+            raise ValueError("auto_core 的 xtb_filter 与 ff_filter 不能同时启用")
+        if (config.xtb_filter.enabled or config.core_xtb_filter.enabled):
             from . import prep as prep_mod
 
-            if not prep_mod.xtb_available(config.xtb_filter.xtb_bin):
+            xtb_bin = (
+                config.core_xtb_filter.xtb_bin
+                if config.core_xtb_filter.enabled else config.xtb_filter.xtb_bin
+            )
+            if not prep_mod.xtb_available(xtb_bin):
                 raise ValueError(
                     "xtb_filter 已启用，但 xTB 不可用："
                     f"{config.xtb_filter.xtb_bin!r}（请安装 xTB 或关闭 xtb_filter）"
@@ -903,15 +909,16 @@ def run_assembly(
         if not seed.ok or seed.mol is None:
             raise ValueError(f"核心构建失败：{seed.error}")
 
-        # 2.5) 可选：两片段核心本身也是一次拼接，同样做 xTB 优化 + 连接位点二面角过滤
-        if config.xtb_filter.enabled and seed.join_junction is not None:
+        # 2.5) core join 过滤：auto_core.xtb_filter / auto_core.ff_filter 负责 core；
+        # 无 auto_core 的显式 core 使用 assembly 过滤器（控制文件已写入 core_*）。
+        if config.core_xtb_filter.enabled and seed.join_junction is not None:
             from . import prep as prep_mod
 
             core_xtb_cfg = PrepConfig(
                 method="xtb",
-                xtb_bin=str(config.xtb_filter.xtb_bin),
-                xtb_gfn=str(config.xtb_filter.gfn),
-                xtb_timeout_sec=float(config.xtb_filter.timeout_sec),
+                xtb_bin=str(config.core_xtb_filter.xtb_bin),
+                xtb_gfn=str(config.core_xtb_filter.gfn),
+                xtb_timeout_sec=float(config.core_xtb_filter.timeout_sec),
                 require_xtb=True,
             )
             opt_mol, _, _, core_xtb_error = prep_mod.optimize_with_xtb(seed.mol, core_xtb_cfg)
@@ -922,10 +929,10 @@ def run_assembly(
                 int(seed.join_junction.parent_atom),
                 int(seed.join_junction.fragment_atom),
             )
-            if core_angle is not None and core_angle > float(config.xtb_filter.max_dihedral_deg):
+            if core_angle is not None and core_angle > float(config.core_xtb_filter.max_dihedral_deg):
                 raise ValueError(
                     "两片段核心连接位点二面角超阈值："
-                    f"{core_angle:.2f} > {config.xtb_filter.max_dihedral_deg:g} ({core_def})"
+                    f"{core_angle:.2f} > {config.core_xtb_filter.max_dihedral_deg:g} ({core_def})"
                 )
             props = chem.mol_properties(opt_mol)
             seed.mol = opt_mol
@@ -938,13 +945,13 @@ def run_assembly(
             seed.n_atoms = int(props["n_atoms"])
             seed.n_heavy_atoms = int(props["n_heavy_atoms"])
 
-        elif config.ff_filter.enabled and seed.join_junction is not None:
+        elif config.core_ff_filter.enabled and seed.join_junction is not None:
             from . import prep as prep_mod
 
             core_ff_cfg = PrepConfig(
                 method="ff",
-                ff=str(config.ff_filter.ff),
-                ff_max_iters=int(config.ff_filter.max_iters),
+                ff=str(config.core_ff_filter.ff),
+                ff_max_iters=int(config.core_ff_filter.max_iters),
             )
             ff_ok, ff_name, ff_energy, core_ff_error = prep_mod.optimize_with_ff(seed.mol, core_ff_cfg)
             if not ff_ok:
@@ -954,10 +961,10 @@ def run_assembly(
                 int(seed.join_junction.parent_atom),
                 int(seed.join_junction.fragment_atom),
             )
-            if core_angle is not None and core_angle > float(config.ff_filter.max_dihedral_deg):
+            if core_angle is not None and core_angle > float(config.core_ff_filter.max_dihedral_deg):
                 raise ValueError(
                     "两片段核心力场二面角超阈值："
-                    f"{core_angle:.2f} > {config.ff_filter.max_dihedral_deg:g} ({core_def})"
+                    f"{core_angle:.2f} > {config.core_ff_filter.max_dihedral_deg:g} ({core_def})"
                 )
             props = chem.mol_properties(seed.mol)
             seed.molblock = chem.mol_to_molblock(seed.mol)

@@ -141,7 +141,6 @@ class XtbFilterConfig:
     max_dihedral_deg: float = 60.0   # 连接位点二面角阈值（度）
     timeout_sec: float = 600.0       # 单次 xTB 优化超时
     require_xtb: bool = True         # 启用时 xTB 不可用 → 运行前直接报错
-    core_only: bool = False          # True=只优化/过滤 core join，不做每层 splice 优化
 
 
 @dataclass
@@ -156,7 +155,6 @@ class FfFilterConfig:
     ff: str = "MMFF"                 # MMFF | UFF
     max_dihedral_deg: float = 60.0   # 连接位点二面角阈值（度）
     max_iters: int = 500             # 力场最小化迭代上限
-    core_only: bool = False          # True=只优化/过滤 core join，不做每层 splice 优化
 
 
 @dataclass
@@ -183,6 +181,10 @@ class AssemblyConfig:
     splice: SpliceConfig = field(default_factory=SpliceConfig)
     xtb_filter: XtbFilterConfig = field(default_factory=XtbFilterConfig)
     ff_filter: FfFilterConfig = field(default_factory=FfFilterConfig)
+    # auto_core 专用的 core join 过滤器；run_assembly 用它过滤 core，
+    # xtb_filter/ff_filter 只用于后续层 splice。
+    core_xtb_filter: XtbFilterConfig = field(default_factory=XtbFilterConfig)
+    core_ff_filter: FfFilterConfig = field(default_factory=FfFilterConfig)
 
 
 # --------------------------------------------------------------------------- #
@@ -313,6 +315,8 @@ def assembly_config_from_dict(data: dict[str, Any]) -> AssemblyConfig:
     cfg.splice = splice_config_from_dict(data.get("splice"))
     cfg.xtb_filter = xtb_filter_config_from_dict(data.get("xtb_filter"))
     cfg.ff_filter = ff_filter_config_from_dict(data.get("ff_filter"))
+    cfg.core_xtb_filter = xtb_filter_config_from_dict(data.get("core_xtb_filter"))
+    cfg.core_ff_filter = ff_filter_config_from_dict(data.get("core_ff_filter"))
     if cfg.fragment_ids is not None:
         cfg.fragment_ids = [str(x) for x in cfg.fragment_ids]
     return cfg

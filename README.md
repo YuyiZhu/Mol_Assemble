@@ -390,10 +390,15 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 | `pick_seed` | `0` | `pick_mode="random"` 的随机种子；相同种子结果可复现 |
 | `join_bond_type` | `0` | 双片段 core 的 join 键级：`0`=按 H 数自动；`1`=只用 1H 单键位点；`2`=只用 2H 饱和碳双键位点；`double_bond_only:true` 是 `=2` 的别名 |
 | `dedupe_cores` | `true` | 默认先按 core 分子结构（InChIKey）去重，再为该唯一 core 枚举开放位点组合；`all_sites=true` 时保留该 core 的所有对称 open_sites 组合，`all_sites=false` 时每个 core 只取最佳开放位点对；显式 false 可恢复旧行为 |
-| `core_only` | `false` | 只对 core join 做 FF/xTB 优化与二面角过滤，后续层 splice 不优化（需同时启用 `ff_filter` 或 `xtb_filter`） |
+| `xtb_filter` | 关闭 | **只作用于 core join** 的 xTB 优化 + 二面角过滤 |
+| `ff_filter` | 关闭 | **只作用于 core join** 的 MMFF/UFF 优化 + 二面角过滤 |
 
 自动 core 会从 `prod_db` 片段库中选对称位点；每种 core 单独跑一次 run，结果都写入 `prod_db`。
 如果不用自动 core，可在 `assembly.core` 中写 `units/joins/join_bond_type/open_sites`。
+
+> **core 与层的过滤分工**：auto_core 模式下，`auto_core.xtb_filter` / `auto_core.ff_filter`
+> 只过滤 core join；`assembly.xtb_filter` / `assembly.ff_filter` 只过滤后续每层 splice。
+> 没有 `auto_core` 的显式 core 仍沿用 assembly 过滤器同时过滤 core 与层（兼容旧配置）。
 
 顶层 `parallel_runs` 可让多个独立 run 同时执行。例如 `layers:[1,2]` + `auto_core` 产生
 多个 `(core, layers)` job 时，会由 `ProcessPoolExecutor(parallel_runs)` 并行跑；每个
@@ -420,14 +425,15 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 | `growth_site_strategy` | `farthest` | `farthest` / `first` / `all` |
 | `assess` | 默认阈值 | 结构评估/评分参数 |
 | `splice` | 默认 | 拼接几何参数；含 `allow_unsaturated_2h_as_1h` |
-| `xtb_filter` | 关闭 | 每步 xTB 优化 + 二面角过滤（与 `ff_filter` 互斥）；`gfn:"ff"` 使用 xTB 的 GFN-FF（`--gfnff`）；`core_only:true` 只优化/过滤 core join |
-| `ff_filter` | 关闭 | 每步 MMFF/UFF 优化 + 二面角过滤，`{"enabled":true,"ff":"MMFF","max_dihedral_deg":60,"max_iters":500}`；快于 xTB；`core_only:true` 只优化/过滤 core join |
+| `xtb_filter` | 关闭 | 每层 splice 的 xTB 优化 + 二面角过滤（与 `ff_filter` 互斥）；`gfn:"ff"` 使用 GFN-FF |
+| `ff_filter` | 关闭 | 每层 splice 的 MMFF/UFF 优化 + 二面角过滤，`{"enabled":true,"ff":"MMFF","max_dihedral_deg":60,"max_iters":500}`；快于 xTB |
 
 > **对称模式的 xTB 过滤**：按候选片段 job 递归搜索；每层先左 splice → xTB →
 > 左侧二面角检查，再右 splice → xTB → 右侧二面角检查。任一侧超
 > `max_dihedral_deg` 或 xTB 失败时，只淘汰当前候选片段 job，保留父状态并继续
 > 尝试其他片段；统计写入 `stats.xtb_opt / xtb_rejected / xtb_fail`。
-> 两片段 core 的 join 本身也会单独做一次 xTB 优化+二面角检查；每层左右各一次。
+> 两片段 core join 的优化/检查由 `auto_core.xtb_filter` / `auto_core.ff_filter` 控制；
+> 每层左右 splice 的过滤由 `assembly.xtb_filter` / `assembly.ff_filter` 控制。
 > 对称模式的候选片段 job 会按 `n_workers` 用线程池并行（xTB 外部进程可并行），SQLite 写入仍由主线程串行；`assess_intermediates` 仍暂不作用于对称中间态。
 > **CPU 利用提示**：`ff_filter`/MMFF 是 Python 线程内的 CPU 计算，受 GIL 限制，单个 run 通常只占约 1 个 CPU 核；
 > 要利用多核，可设顶层 `parallel_runs` 同时跑多个 run（推荐给每个 run 设 `n_workers:1`），

@@ -14,8 +14,8 @@
 | `parallel_runs` | 同时跑几个独立组合 run（默认 1）；每个 run 有独立 run_id，共享 prod_db |
 | `fragments` | 从 frag_db 导入 prod_db 的片段 ID；`"all"` 全部 |
 | `ingest` | 可选：`method`（默认 ff）/`workers`/`smiles_col`/`name_col`/`id_col`/`xtb_bin`/`xtb_gfn`（"ff"=GFN-FF）/`require_xtb`/`allow_unsaturated_2h_as_1h` 等 |
-| `auto_core` | 自动对称 core：`types` / `max_per_type` / `all_sites` / `pick_mode` / `pick_seed` / `join_bond_type`（2=只用双键位点）/`double_bond_only` / `dedupe_cores`（默认 true）/`core_only`（只优化 core） |
-| `assembly` | 组合参数（core/layers/fragment_ids/symmetric/n_workers/max_products/xtb_filter/ff_filter 等；`layers` 可写 `[1,2]`，对称模式会并行候选 job；过滤器支持 `core_only`） |
+| `auto_core` | 自动对称 core：`types` / `max_per_type` / `all_sites` / `pick_mode` / `pick_seed` / `join_bond_type`（2=只用双键位点）/`double_bond_only` / `dedupe_cores`（默认 true）/`xtb_filter` / `ff_filter`（仅 core join） |
+| `assembly` | 组合参数（core/layers/fragment_ids/symmetric/n_workers/max_products/xtb_filter/ff_filter 等；`layers` 可写 `[1,2]`，对称模式会并行候选 job；过滤器作用于层 splice） |
 | `output` | 可选；组合阶段建议不写，只存 DB |
 
 所有路径相对于运行命令的当前目录（通常是项目根目录）。
@@ -163,42 +163,33 @@ auto_core 的某个两片段 core 在构建/MMFF/xTB 过滤阶段失败时，控
 
 `all_sites=true` 时同一 core 结构仍会保留**所有**对称 open_sites 组合；`all_sites=false` 时每个唯一 core 只取开放距离最大的一对。去重对象是 core 分子结构，不是 open_sites 组合。
 
-## 只优化 core join
+## core 与层过滤器分工
 
-`xtb_filter` / `ff_filter` 均支持 `core_only: true`：只对两片段 core 的 join 做一次优化/二面角过滤，后续层 splice 不再优化。
+- `auto_core.xtb_filter` / `auto_core.ff_filter`：**只优化/过滤两片段 core 的 join**；
+- `assembly.xtb_filter` / `assembly.ff_filter`：优化/过滤后续每层左右 splice；
+- 没有 `auto_core` 的显式 core（`assembly.core`）：仍沿用 assembly 过滤器同时处理 core 与层（兼容旧配置）。
 
-```json
-"ff_filter": {
-  "enabled": true,
-  "ff": "MMFF",
-  "max_dihedral_deg": 60,
-  "max_iters": 500,
-  "core_only": true
-}
-```
-
-注意：单片段 core 没有 join，不受此 core 过滤逻辑影响；层拼接将使用原始 splice 几何。
-
-## auto_core.core_only
-
-推荐把“只优化 core”放在 auto_core 中：
+只优化 core、不优化后续层：
 
 ```json
 "auto_core": {
   "types": ["double"],
   "max_per_type": "all",
   "all_sites": true,
-  "core_only": true
-},
-"assembly": {
   "ff_filter": {
     "enabled": true,
     "ff": "MMFF",
     "max_dihedral_deg": 60,
     "max_iters": 500
   }
+},
+"assembly": {
+  "layers": 1,
+  "symmetric": true,
+  "ff_filter": {"enabled": false},
+  "xtb_filter": {"enabled": false}
 }
 ```
 
-含义：两片段 core join 做一次 MMFF/xTB 优化与二面角过滤；后续层 splice 不再优化。
-需要启用 `assembly.ff_filter` 或 `assembly.xtb_filter`；过滤器里的 `core_only` 仍兼容，但 auto_core 的设置会覆盖它。
+core 过滤器失败时按 core 级处理：跳过该 core，继续其他 core。
+单片段 core 没有 join，auto_core 的 core 过滤器不会执行。
