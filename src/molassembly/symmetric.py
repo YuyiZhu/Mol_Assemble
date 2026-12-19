@@ -414,12 +414,12 @@ class SymmetricJobSearch:
             return None, local
         local["splice_ok"] += 1
         mol_left = splice_left.mol
-        if self.config.xtb_filter.enabled:
+        if self.config.xtb_filter.enabled and not self.config.xtb_filter.core_only:
             optimized = _filter_one_side_xtb(mol_left, splice_left.junction, self.config, local)
             if optimized is None:
                 return None, local
             mol_left = optimized
-        elif self.config.ff_filter.enabled:
+        elif self.config.ff_filter.enabled and not self.config.ff_filter.core_only:
             optimized = _filter_one_side_ff(mol_left, splice_left.junction, self.config, local)
             if optimized is None:
                 return None, local
@@ -441,12 +441,12 @@ class SymmetricJobSearch:
             return None, local
         local["splice_ok"] += 1
         mol_right = splice_right.mol
-        if self.config.xtb_filter.enabled:
+        if self.config.xtb_filter.enabled and not self.config.xtb_filter.core_only:
             optimized = _filter_one_side_xtb(mol_right, splice_right.junction, self.config, local)
             if optimized is None:
                 return None, local
             mol_right = optimized
-        elif self.config.ff_filter.enabled:
+        elif self.config.ff_filter.enabled and not self.config.ff_filter.core_only:
             optimized = _filter_one_side_ff(mol_right, splice_right.junction, self.config, local)
             if optimized is None:
                 return None, local

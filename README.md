@@ -419,8 +419,8 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 | `growth_site_strategy` | `farthest` | `farthest` / `first` / `all` |
 | `assess` | 默认阈值 | 结构评估/评分参数 |
 | `splice` | 默认 | 拼接几何参数；含 `allow_unsaturated_2h_as_1h` |
-| `xtb_filter` | 关闭 | 每步 xTB 优化 + 二面角过滤（与 `ff_filter` 互斥）；`gfn:"ff"` 使用 xTB 的 GFN-FF（`--gfnff`） |
-| `ff_filter` | 关闭 | 每步 MMFF/UFF 优化 + 二面角过滤，`{"enabled":true,"ff":"MMFF","max_dihedral_deg":60,"max_iters":500}`；快于 xTB |
+| `xtb_filter` | 关闭 | 每步 xTB 优化 + 二面角过滤（与 `ff_filter` 互斥）；`gfn:"ff"` 使用 xTB 的 GFN-FF（`--gfnff`）；`core_only:true` 只优化/过滤 core join |
+| `ff_filter` | 关闭 | 每步 MMFF/UFF 优化 + 二面角过滤，`{"enabled":true,"ff":"MMFF","max_dihedral_deg":60,"max_iters":500}`；快于 xTB；`core_only:true` 只优化/过滤 core join |
 
 > **对称模式的 xTB 过滤**：按候选片段 job 递归搜索；每层先左 splice → xTB →
 > 左侧二面角检查，再右 splice → xTB → 右侧二面角检查。任一侧超

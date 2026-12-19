@@ -470,7 +470,7 @@ class _Runner:
             },
             "assess": _assess_config_to_dict(config),
             "xtb_filter": {
-                "enabled": bool(config.xtb_filter.enabled),
+                "enabled": bool(config.xtb_filter.enabled and not config.xtb_filter.core_only),
                 "xtb_bin": str(config.xtb_filter.xtb_bin),
                 "gfn": str(config.xtb_filter.gfn),
                 "max_dihedral_deg": float(config.xtb_filter.max_dihedral_deg),
@@ -478,7 +478,7 @@ class _Runner:
                 "require_xtb": bool(config.xtb_filter.require_xtb),
             },
             "ff_filter": {
-                "enabled": bool(config.ff_filter.enabled),
+                "enabled": bool(config.ff_filter.enabled and not config.ff_filter.core_only),
                 "ff": str(config.ff_filter.ff),
                 "max_dihedral_deg": float(config.ff_filter.max_dihedral_deg),
                 "max_iters": int(config.ff_filter.max_iters),

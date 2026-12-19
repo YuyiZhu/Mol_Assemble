@@ -141,6 +141,7 @@ class XtbFilterConfig:
     max_dihedral_deg: float = 60.0   # 连接位点二面角阈值（度）
     timeout_sec: float = 600.0       # 单次 xTB 优化超时
     require_xtb: bool = True         # 启用时 xTB 不可用 → 运行前直接报错
+    core_only: bool = False          # True=只优化/过滤 core join，不做每层 splice 优化
 
 
 @dataclass
@@ -155,6 +156,7 @@ class FfFilterConfig:
     ff: str = "MMFF"                 # MMFF | UFF
     max_dihedral_deg: float = 60.0   # 连接位点二面角阈值（度）
     max_iters: int = 500             # 力场最小化迭代上限
+    core_only: bool = False          # True=只优化/过滤 core join，不做每层 splice 优化
 
 
 @dataclass
