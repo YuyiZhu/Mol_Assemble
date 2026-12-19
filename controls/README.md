@@ -14,7 +14,7 @@
 | `parallel_runs` | 同时跑几个独立组合 run（默认 1）；每个 run 有独立 run_id，共享 prod_db |
 | `fragments` | 从 frag_db 导入 prod_db 的片段 ID；`"all"` 全部 |
 | `ingest` | 可选：`method`（默认 ff）/`workers`/`smiles_col`/`name_col`/`id_col`/`xtb_bin`/`xtb_gfn`（"ff"=GFN-FF）/`require_xtb`/`allow_unsaturated_2h_as_1h` 等 |
-| `auto_core` | 自动对称 core：`types` / `max_per_type` / `all_sites` / `pick_mode` / `pick_seed` / `join_bond_type`（2=只用双键位点）/`double_bond_only` |
+| `auto_core` | 自动对称 core：`types` / `max_per_type` / `all_sites` / `pick_mode` / `pick_seed` / `join_bond_type`（2=只用双键位点）/`double_bond_only` / `dedupe_cores` |
 | `assembly` | 组合参数（core/layers/fragment_ids/symmetric/n_workers/max_products/xtb_filter/ff_filter 等；`layers` 可写 `[1,2]`，对称模式会并行候选 job） |
 | `output` | 可选；组合阶段建议不写，只存 DB |
 
@@ -144,3 +144,20 @@ auto_core 的某个两片段 core 在构建/MMFF/xTB 过滤阶段失败时，控
 
 含义：两个 join 位点都必须是有 2H 的饱和碳；`=CH2` 现在按 1H 单键位点处理，不满足双键条件。
 该选项只限制 join 位点；join 之后的开放位点仍按位点对称性和 H 数规则选择。
+
+## auto_core core 结构去重
+
+```json
+"auto_core": {
+  "types": ["single", "double"],
+  "max_per_type": "all",
+  "all_sites": true,
+  "dedupe_cores": true,
+  "pick_mode": "random",
+  "pick_seed": 42
+}
+```
+
+流程：生成 core 候选 → 按 core 分子结构（InChIKey）去重 → 保留同结构中开放位点距离最大的候选 → 局部 pick_mode / max_per_type → 后续 arm。
+
+注意：同一 core 结构的不同 open_sites 组合会被折叠为一个（保留距离最大的一对）；若需要保留所有开放位点组合，保持 `dedupe_cores:false`。

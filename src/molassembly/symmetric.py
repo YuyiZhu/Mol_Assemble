@@ -904,6 +904,26 @@ def _join_sites_allowed(
     raise ValueError(f"auto_core.join_bond_type 只支持 0/1/2，当前={join_bond_type!r}")
 
 
+def _dedupe_core_candidates(
+    items: list[tuple[float, CoreSpec]],
+    library: FragmentLibrary,
+) -> list[tuple[float, CoreSpec]]:
+    """按 core 分子结构（InChIKey）去重，保留开放位点距离最大的候选。"""
+    unique: dict[str, tuple[float, CoreSpec]] = {}
+    for dist, core in items:
+        try:
+            seed = provenance.build_core(core, library, SpliceConfig())
+        except Exception:
+            continue
+        if not seed.ok or seed.mol is None:
+            continue
+        key = str(seed.inchi_key or seed.smiles or core.core_id)
+        previous = unique.get(key)
+        if previous is None or dist > previous[0]:
+            unique[key] = (dist, core)
+    return list(unique.values())
+
+
 def _order_core_candidates(
     items: list[tuple[float, CoreSpec]],
     pick_mode: str,
@@ -939,6 +959,7 @@ def find_auto_symmetric_cores(
     pick_mode: str = "best",
     pick_seed: int = 0,
     join_bond_type: int = 0,
+    dedupe_cores: bool = False,
 ) -> list[CoreSpec]:
     """从片段库自动挑选对称 core（单片段 / 双片段）。
 
@@ -949,6 +970,8 @@ def find_auto_symmetric_cores(
     所有 join/open-site 组合），而不是每个 fragment 只取一个最佳 core。
     ``join_bond_type`` 控制双片段 core 的 join 键：0=按 H 数自动，1=只用 1H 单键位点，
     2=只用 2H 饱和碳双键位点（双键过滤）。
+    ``dedupe_cores=True`` 时在选核前按 core 分子结构（InChIKey）去重；同一结构保留
+    开放位点距离更大的候选，然后再做 pick_mode 排序/随机和 max_per_type 截断。
     """
     cores: list[CoreSpec] = []
     frags = list(library)
@@ -1002,6 +1025,8 @@ def find_auto_symmetric_cores(
                 continue
             if seed.ok and seed.mol is not None and _symmetric_open_pair(seed.mol, seed.open_sites):
                 singles.append((best[0], core))
+        if dedupe_cores:
+            singles = _dedupe_core_candidates(singles, library)
         singles = _order_core_candidates(singles, pick_mode, pick_seed)
         cores.extend(core for _, core in (singles if max_per_type is None else singles[:max_per_type]))
 
@@ -1057,6 +1082,8 @@ def find_auto_symmetric_cores(
                                     if seed.ok and seed.mol is not None and _symmetric_open_pair(seed.mol, seed.open_sites):
                                         dist = _distance(probe.mol, items[a][1].atom_idx, items[b][1].atom_idx)
                                         doubles.append((dist, trial))
+            if dedupe_cores:
+                doubles = _dedupe_core_candidates(doubles, library)
             doubles = _order_core_candidates(doubles, pick_mode, pick_seed)
             cores.extend(core for _, core in (doubles if max_per_type is None else doubles[:max_per_type]))
             return cores
@@ -1110,6 +1137,8 @@ def find_auto_symmetric_cores(
                             break
                     if found:
                         break
+        if dedupe_cores:
+            doubles = _dedupe_core_candidates(doubles, library)
         doubles = _order_core_candidates(doubles, pick_mode, pick_seed)
         cores.extend(core for _, core in (doubles if max_per_type is None else doubles[:max_per_type]))
     return cores
@@ -1137,6 +1166,7 @@ class AutoCoreSelector:
         pick_mode: str = "best",
         pick_seed: int = 0,
         join_bond_type: int = 0,
+        dedupe_cores: bool = False,
     ) -> None:
         self.library = library
         self.types = types
@@ -1145,6 +1175,7 @@ class AutoCoreSelector:
         self.pick_mode = str(pick_mode or "best")
         self.pick_seed = int(pick_seed)
         self.join_bond_type = int(join_bond_type or 0)
+        self.dedupe_cores = bool(dedupe_cores)
 
     def select(self) -> list[CoreSpec]:
         """返回按对称性/位点距离挑选出的 core 列表。"""
@@ -1156,4 +1187,5 @@ class AutoCoreSelector:
             pick_mode=self.pick_mode,
             pick_seed=self.pick_seed,
             join_bond_type=self.join_bond_type,
+            dedupe_cores=self.dedupe_cores,
         )

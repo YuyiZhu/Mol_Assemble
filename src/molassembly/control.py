@@ -277,6 +277,7 @@ class ControlFileRunner:
                 join_bond_type = int(auto.get("join_bond_type", 0) or 0) if isinstance(auto, dict) else 0
                 if isinstance(auto, dict) and auto.get("double_bond_only"):
                     join_bond_type = 2
+                dedupe_cores = bool(auto.get("dedupe_cores", False)) if isinstance(auto, dict) else False
                 cores = AutoCoreSelector(
                     library,
                     types=types,
@@ -285,6 +286,7 @@ class ControlFileRunner:
                     pick_mode=pick_mode,
                     pick_seed=pick_seed,
                     join_bond_type=join_bond_type,
+                    dedupe_cores=dedupe_cores,
                 ).select()
                 if not cores:
                     raise ControlFileError("auto_core 未从片段库找到对称 core")

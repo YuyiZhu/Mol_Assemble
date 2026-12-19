@@ -389,6 +389,7 @@ uv run python scripts/run_assembly_from_control.py controls/example_csv_to_produ
 | `pick_mode` | `best` | 候选 core 排序：`best`=按开放位点距离降序；`sequential`=片段库/位点枚举顺序；`random`=随机打乱 |
 | `pick_seed` | `0` | `pick_mode="random"` 的随机种子；相同种子结果可复现 |
 | `join_bond_type` | `0` | 双片段 core 的 join 键级：`0`=按 H 数自动；`1`=只用 1H 单键位点；`2`=只用 2H 饱和碳双键位点；`double_bond_only:true` 是 `=2` 的别名 |
+| `dedupe_cores` | `false` | 先按 core 分子结构（InChIKey）去重，每个结构保留开放位点距离最大的候选；再去重后执行 pick_mode/max_per_type |
 
 自动 core 会从 `prod_db` 片段库中选对称位点；每种 core 单独跑一次 run，结果都写入 `prod_db`。
 如果不用自动 core，可在 `assembly.core` 中写 `units/joins/join_bond_type/open_sites`。
