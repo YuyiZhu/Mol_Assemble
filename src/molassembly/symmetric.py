@@ -880,6 +880,30 @@ def run_symmetric_assembly(
         return result
 
 
+def _join_sites_allowed(
+    frag_mol: Chem.Mol,
+    left: SiteSpec,
+    right: SiteSpec,
+    join_bond_type: int,
+) -> bool:
+    """双片段 core 的 join 位点是否满足指定键级要求。"""
+    if join_bond_type == 0:
+        return True
+    if join_bond_type == 1:
+        return left.h_count == 1 and right.h_count == 1
+    if join_bond_type == 2:
+        if left.h_count != 2 or right.h_count != 2:
+            return False
+        # 只有饱和 2H 碳才能形成双键
+        try:
+            left_atom = frag_mol.GetAtomWithIdx(int(left.atom_idx))
+            right_atom = frag_mol.GetAtomWithIdx(int(right.atom_idx))
+        except Exception:
+            return False
+        return bool(chem.is_saturated_carbon(left_atom) and chem.is_saturated_carbon(right_atom))
+    raise ValueError(f"auto_core.join_bond_type 只支持 0/1/2，当前={join_bond_type!r}")
+
+
 def _order_core_candidates(
     items: list[tuple[float, CoreSpec]],
     pick_mode: str,
@@ -914,6 +938,7 @@ def find_auto_symmetric_cores(
     all_sites: bool = False,
     pick_mode: str = "best",
     pick_seed: int = 0,
+    join_bond_type: int = 0,
 ) -> list[CoreSpec]:
     """从片段库自动挑选对称 core（单片段 / 双片段）。
 
@@ -922,6 +947,8 @@ def find_auto_symmetric_cores(
     `types` 可只含 "single" 或 "double"。
     ``all_sites=True`` 时枚举每个片段的**所有**对称位点组合（含双片段 core 的
     所有 join/open-site 组合），而不是每个 fragment 只取一个最佳 core。
+    ``join_bond_type`` 控制双片段 core 的 join 键：0=按 H 数自动，1=只用 1H 单键位点，
+    2=只用 2H 饱和碳双键位点（双键过滤）。
     """
     cores: list[CoreSpec] = []
     frags = list(library)
@@ -986,12 +1013,18 @@ def find_auto_symmetric_cores(
                 if len(frag.sites) < 2:
                     continue
                 n = len(frag.sites)
+                frag_mol = chem.load_molblock(frag.molblock)
                 for i in range(n):
                     for j in range(i, n):
+                        if not _join_sites_allowed(
+                            frag_mol, frag.sites[i], frag.sites[j], join_bond_type
+                        ):
+                            continue
                         probe_core = CoreSpec(
                             core_id=f"auto-double-{frag.fragment_id}-{i}-{j}",
                             units=[frag.fragment_id, frag.fragment_id],
                             joins=[(i, j)],
+                            join_bond_type=join_bond_type,
                         )
                         try:
                             probe = provenance.build_core(probe_core, library, SpliceConfig())
@@ -1032,13 +1065,19 @@ def find_auto_symmetric_cores(
             if len(frag.sites) < 2:
                 continue
             n = len(frag.sites)
+            frag_mol = chem.load_molblock(frag.molblock)
             found = False
             for i in range(n):
                 for j in range(i, n):
+                    if not _join_sites_allowed(
+                        frag_mol, frag.sites[i], frag.sites[j], join_bond_type
+                    ):
+                        continue
                     probe_core = CoreSpec(
                         core_id=f"auto-double-{frag.fragment_id}-{i}-{j}",
                         units=[frag.fragment_id, frag.fragment_id],
                         joins=[(i, j)],
+                        join_bond_type=join_bond_type,
                     )
                     try:
                         probe = provenance.build_core(probe_core, library, SpliceConfig())
@@ -1097,6 +1136,7 @@ class AutoCoreSelector:
         all_sites: bool = False,
         pick_mode: str = "best",
         pick_seed: int = 0,
+        join_bond_type: int = 0,
     ) -> None:
         self.library = library
         self.types = types
@@ -1104,6 +1144,7 @@ class AutoCoreSelector:
         self.all_sites = bool(all_sites)
         self.pick_mode = str(pick_mode or "best")
         self.pick_seed = int(pick_seed)
+        self.join_bond_type = int(join_bond_type or 0)
 
     def select(self) -> list[CoreSpec]:
         """返回按对称性/位点距离挑选出的 core 列表。"""
@@ -1114,4 +1155,5 @@ class AutoCoreSelector:
             all_sites=self.all_sites,
             pick_mode=self.pick_mode,
             pick_seed=self.pick_seed,
+            join_bond_type=self.join_bond_type,
         )

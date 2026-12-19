@@ -14,7 +14,7 @@
 | `parallel_runs` | 同时跑几个独立组合 run（默认 1）；每个 run 有独立 run_id，共享 prod_db |
 | `fragments` | 从 frag_db 导入 prod_db 的片段 ID；`"all"` 全部 |
 | `ingest` | 可选：`method`（默认 ff）/`workers`/`smiles_col`/`name_col`/`id_col`/`xtb_bin`/`xtb_gfn`（"ff"=GFN-FF）/`require_xtb`/`allow_unsaturated_2h_as_1h` 等 |
-| `auto_core` | 自动对称 core：`types` / `max_per_type` / `all_sites` / `pick_mode` / `pick_seed` |
+| `auto_core` | 自动对称 core：`types` / `max_per_type` / `all_sites` / `pick_mode` / `pick_seed` / `join_bond_type`（2=只用双键位点）/`double_bond_only` |
 | `assembly` | 组合参数（core/layers/fragment_ids/symmetric/n_workers/max_products/xtb_filter/ff_filter 等；`layers` 可写 `[1,2]`，对称模式会并行候选 job） |
 | `output` | 可选；组合阶段建议不写，只存 DB |
 
@@ -122,3 +122,25 @@ auto_core 的某个两片段 core 在构建/MMFF/xTB 过滤阶段失败时，控
 - 无 id 时自动生成 `<name>-<hash8>`；
 - 相同 InChIKey 的重复片段默认跳过（`overwrite:true` 会覆盖并保留原 ID）；
 - 复用已有 `fragment_id` 但 InChIKey 不同会 FAILED，不会覆盖旧片段。
+
+## auto_core 双键 join
+
+双片段 core 默认按位点 H 数自动决定单/双键。限制只用能形成双键的位点：
+
+```json
+"auto_core": {
+  "types": ["double"],
+  "max_per_type": "all",
+  "all_sites": true,
+  "join_bond_type": 2
+}
+```
+
+或使用别名：
+
+```json
+"double_bond_only": true
+```
+
+含义：两个 join 位点都必须是有 2H 的饱和碳；`=CH2` 现在按 1H 单键位点处理，不满足双键条件。
+该选项只限制 join 位点；join 之后的开放位点仍按位点对称性和 H 数规则选择。
