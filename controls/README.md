@@ -158,6 +158,6 @@ auto_core 的某个两片段 core 在构建/MMFF/xTB 过滤阶段失败时，控
 }
 ```
 
-流程：生成 core 候选 → 按 core 分子结构（InChIKey）去重 → 保留同结构中开放位点距离最大的候选 → 局部 pick_mode / max_per_type → 后续 arm。
+流程：生成 core 候选 → 按 core 分子结构（InChIKey）去重 → 为唯一 core 枚举 open_sites → pick_mode/max_per_type → 后续 arm。
 
-注意：同一 core 结构的不同 open_sites 组合会被折叠为一个（保留距离最大的一对）；若需要保留所有开放位点组合，保持 `dedupe_cores:false`。
+`all_sites=true` 时同一 core 结构仍会保留**所有**对称 open_sites 组合；`all_sites=false` 时每个唯一 core 只取开放距离最大的一对。去重对象是 core 分子结构，不是 open_sites 组合。

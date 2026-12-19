@@ -904,26 +904,6 @@ def _join_sites_allowed(
     raise ValueError(f"auto_core.join_bond_type 只支持 0/1/2，当前={join_bond_type!r}")
 
 
-def _dedupe_core_candidates(
-    items: list[tuple[float, CoreSpec]],
-    library: FragmentLibrary,
-) -> list[tuple[float, CoreSpec]]:
-    """按 core 分子结构（InChIKey）去重，保留开放位点距离最大的候选。"""
-    unique: dict[str, tuple[float, CoreSpec]] = {}
-    for dist, core in items:
-        try:
-            seed = provenance.build_core(core, library, SpliceConfig())
-        except Exception:
-            continue
-        if not seed.ok or seed.mol is None:
-            continue
-        key = str(seed.inchi_key or seed.smiles or core.core_id)
-        previous = unique.get(key)
-        if previous is None or dist > previous[0]:
-            unique[key] = (dist, core)
-    return list(unique.values())
-
-
 def _order_core_candidates(
     items: list[tuple[float, CoreSpec]],
     pick_mode: str,
@@ -950,6 +930,131 @@ def _order_core_candidates(
     return ordered
 
 
+def _find_staged_auto_cores(
+    library: FragmentLibrary,
+    *,
+    types: tuple[str, ...],
+    max_per_type: int | None,
+    all_sites: bool,
+    pick_mode: str,
+    pick_seed: int,
+    join_bond_type: int,
+) -> list[CoreSpec]:
+    """先构建/去重 core 分子，再为每个唯一 core 枚举开放位点。
+
+    与 ``dedupe_cores=True`` 配合：去重对象是“拼接后的 core 分子结构”，
+    同一 core 结构仍可保留多个不同 open_sites 组合（all_sites=true 时全部保留）。
+    """
+    cores: list[CoreSpec] = []
+    frags = list(library)
+
+    def enumerate_open_pairs(base: CoreSpec, seed, *, id_suffix: bool) -> list[tuple[float, CoreSpec]]:
+        sites = list(seed.available_sites)
+        groups: dict[tuple[int, int], list[tuple[int, SiteSpec]]] = defaultdict(list)
+        for idx, site in enumerate(sites):
+            groups[(site.symmetry_rank, site.h_count)].append((idx, site))
+        candidates: list[tuple[float, CoreSpec]] = []
+        for key in sorted(groups):
+            items = sorted(groups[key], key=lambda item: item[0])
+            for a in range(len(items)):
+                for b in range(a + 1, len(items)):
+                    if items[a][1].atom_idx == items[b][1].atom_idx:
+                        continue
+                    open_pair = [items[a][0], items[b][0]]
+                    trial = replace(
+                        base,
+                        core_id=(
+                            f"{base.core_id}-{open_pair[0]}-{open_pair[1]}"
+                            if id_suffix else base.core_id
+                        ),
+                        open_sites=open_pair,
+                    )
+                    try:
+                        probe = provenance.build_core(trial, library, SpliceConfig())
+                    except Exception:
+                        continue
+                    if not probe.ok or probe.mol is None:
+                        continue
+                    if not _symmetric_open_pair(probe.mol, probe.open_sites):
+                        continue
+                    dist = _distance(
+                        seed.mol,
+                        items[a][1].atom_idx,
+                        items[b][1].atom_idx,
+                    )
+                    candidates.append((dist, trial))
+        if not candidates:
+            return []
+        if all_sites:
+            return candidates
+        # 非 all_sites：每个唯一 core 只取开放距离最大的一对
+        best = max(candidates, key=lambda item: item[0])
+        return [best]
+
+    seen_single: set[str] = set()
+    if "single" in types:
+        singles: list[tuple[float, CoreSpec]] = []
+        for frag in frags:
+            base = CoreSpec(
+                core_id=f"auto-single-{frag.fragment_id}",
+                units=[frag.fragment_id],
+            )
+            try:
+                seed = provenance.build_core(base, library, SpliceConfig())
+            except Exception:
+                continue
+            if not seed.ok or seed.mol is None:
+                continue
+            structure_key = str(seed.inchi_key or seed.smiles or base.core_id)
+            if structure_key in seen_single:
+                continue
+            seen_single.add(structure_key)
+            singles.extend(enumerate_open_pairs(base, seed, id_suffix=all_sites))
+        singles = _order_core_candidates(singles, pick_mode, pick_seed)
+        cores.extend(core for _, core in (singles if max_per_type is None else singles[:max_per_type]))
+
+    seen_double: set[str] = set()
+    if "double" in types:
+        doubles: list[tuple[float, CoreSpec]] = []
+        for frag in frags:
+            if len(frag.sites) < 2:
+                continue
+            frag_mol = chem.load_molblock(frag.molblock)
+            n = len(frag.sites)
+            found_for_fragment = False
+            for i in range(n):
+                for j in range(i, n):
+                    if not _join_sites_allowed(
+                        frag_mol, frag.sites[i], frag.sites[j], join_bond_type
+                    ):
+                        continue
+                    base = CoreSpec(
+                        core_id=f"auto-double-{frag.fragment_id}-{i}-{j}",
+                        units=[frag.fragment_id, frag.fragment_id],
+                        joins=[(i, j)],
+                        join_bond_type=join_bond_type,
+                    )
+                    try:
+                        seed = provenance.build_core(base, library, SpliceConfig())
+                    except Exception:
+                        continue
+                    if not seed.ok or seed.mol is None:
+                        continue
+                    structure_key = str(seed.inchi_key or seed.smiles or base.core_id)
+                    if structure_key in seen_double:
+                        continue
+                    seen_double.add(structure_key)
+                    found_for_fragment = True
+                    doubles.extend(enumerate_open_pairs(base, seed, id_suffix=all_sites))
+                    if not all_sites:
+                        break
+                if found_for_fragment and not all_sites:
+                    break
+        doubles = _order_core_candidates(doubles, pick_mode, pick_seed)
+        cores.extend(core for _, core in (doubles if max_per_type is None else doubles[:max_per_type]))
+    return cores
+
+
 def find_auto_symmetric_cores(
     library: FragmentLibrary,
     *,
@@ -973,6 +1078,16 @@ def find_auto_symmetric_cores(
     ``dedupe_cores=True`` 时在选核前按 core 分子结构（InChIKey）去重；同一结构保留
     开放位点距离更大的候选，然后再做 pick_mode 排序/随机和 max_per_type 截断。
     """
+    if dedupe_cores:
+        return _find_staged_auto_cores(
+            library,
+            types=types,
+            max_per_type=max_per_type,
+            all_sites=all_sites,
+            pick_mode=pick_mode,
+            pick_seed=pick_seed,
+            join_bond_type=join_bond_type,
+        )
     cores: list[CoreSpec] = []
     frags = list(library)
     if "single" in types:
@@ -1025,8 +1140,6 @@ def find_auto_symmetric_cores(
                 continue
             if seed.ok and seed.mol is not None and _symmetric_open_pair(seed.mol, seed.open_sites):
                 singles.append((best[0], core))
-        if dedupe_cores:
-            singles = _dedupe_core_candidates(singles, library)
         singles = _order_core_candidates(singles, pick_mode, pick_seed)
         cores.extend(core for _, core in (singles if max_per_type is None else singles[:max_per_type]))
 
@@ -1082,8 +1195,6 @@ def find_auto_symmetric_cores(
                                     if seed.ok and seed.mol is not None and _symmetric_open_pair(seed.mol, seed.open_sites):
                                         dist = _distance(probe.mol, items[a][1].atom_idx, items[b][1].atom_idx)
                                         doubles.append((dist, trial))
-            if dedupe_cores:
-                doubles = _dedupe_core_candidates(doubles, library)
             doubles = _order_core_candidates(doubles, pick_mode, pick_seed)
             cores.extend(core for _, core in (doubles if max_per_type is None else doubles[:max_per_type]))
             return cores
@@ -1137,8 +1248,6 @@ def find_auto_symmetric_cores(
                             break
                     if found:
                         break
-        if dedupe_cores:
-            doubles = _dedupe_core_candidates(doubles, library)
         doubles = _order_core_candidates(doubles, pick_mode, pick_seed)
         cores.extend(core for _, core in (doubles if max_per_type is None else doubles[:max_per_type]))
     return cores
