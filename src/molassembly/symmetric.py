@@ -250,7 +250,7 @@ def _arms_graph_symmetric(
     )
 
 
-def _arm_swap_matches(mol: Chem.Mol, left_atoms: set[int], right_atoms: set[int], max_matches: int = 8) -> list[tuple[int, ...]]:
+def _arm_swap_matches(mol: Chem.Mol, left_atoms: set[int], right_atoms: set[int], max_matches: int = 64) -> list[tuple[int, ...]]:
     """返回交换左右臂标记后的图同构映射（query atom -> target atom）。"""
     target = Chem.Mol(mol)
     query = Chem.Mol(mol)
