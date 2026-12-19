@@ -14,7 +14,7 @@
 | `parallel_runs` | 同时跑几个独立组合 run（默认 1）；每个 run 有独立 run_id，共享 prod_db |
 | `fragments` | 从 frag_db 导入 prod_db 的片段 ID；`"all"` 全部 |
 | `ingest` | 可选：`method`（默认 ff）/`workers`/`smiles_col`/`name_col`/`id_col`/`xtb_bin`/`xtb_gfn`（"ff"=GFN-FF）/`require_xtb`/`allow_unsaturated_2h_as_1h` 等 |
-| `auto_core` | 自动对称 core：`types` / `max_per_type` / `all_sites` / `pick_mode` / `pick_seed` / `join_bond_type`（2=只用双键位点）/`double_bond_only` / `dedupe_cores` |
+| `auto_core` | 自动对称 core：`types` / `max_per_type` / `all_sites` / `pick_mode` / `pick_seed` / `join_bond_type`（2=只用双键位点）/`double_bond_only` / `dedupe_cores`（默认 true） |
 | `assembly` | 组合参数（core/layers/fragment_ids/symmetric/n_workers/max_products/xtb_filter/ff_filter 等；`layers` 可写 `[1,2]`，对称模式会并行候选 job） |
 | `output` | 可选；组合阶段建议不写，只存 DB |
 
@@ -147,12 +147,13 @@ auto_core 的某个两片段 core 在构建/MMFF/xTB 过滤阶段失败时，控
 
 ## auto_core core 结构去重
 
+`dedupe_cores` 默认已经是 `true`，通常无需显式写出：
+
 ```json
 "auto_core": {
   "types": ["single", "double"],
   "max_per_type": "all",
   "all_sites": true,
-  "dedupe_cores": true,
   "pick_mode": "random",
   "pick_seed": 42
 }

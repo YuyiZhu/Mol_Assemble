@@ -1064,7 +1064,7 @@ def find_auto_symmetric_cores(
     pick_mode: str = "best",
     pick_seed: int = 0,
     join_bond_type: int = 0,
-    dedupe_cores: bool = False,
+    dedupe_cores: bool = True,
 ) -> list[CoreSpec]:
     """从片段库自动挑选对称 core（单片段 / 双片段）。
 
@@ -1075,8 +1075,9 @@ def find_auto_symmetric_cores(
     所有 join/open-site 组合），而不是每个 fragment 只取一个最佳 core。
     ``join_bond_type`` 控制双片段 core 的 join 键：0=按 H 数自动，1=只用 1H 单键位点，
     2=只用 2H 饱和碳双键位点（双键过滤）。
-    ``dedupe_cores=True`` 时在选核前按 core 分子结构（InChIKey）去重；同一结构保留
-    开放位点距离更大的候选，然后再做 pick_mode 排序/随机和 max_per_type 截断。
+    ``dedupe_cores`` 默认 True：先按 core 分子结构（InChIKey）去重，再对每个唯一
+    core 枚举开放位点组合，然后做 pick_mode 排序/随机和 max_per_type 截断。
+    设为 False 可恢复旧行为（不按 core 结构去重）。
     """
     if dedupe_cores:
         return _find_staged_auto_cores(
@@ -1275,7 +1276,7 @@ class AutoCoreSelector:
         pick_mode: str = "best",
         pick_seed: int = 0,
         join_bond_type: int = 0,
-        dedupe_cores: bool = False,
+        dedupe_cores: bool = True,
     ) -> None:
         self.library = library
         self.types = types
